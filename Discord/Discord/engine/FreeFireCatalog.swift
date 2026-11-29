@@ -88,7 +88,31 @@ struct PatchProduct: Identifiable, Equatable {
     /// Menu payloads overwrite a content-addressed asset in place. Aligning
     /// the hot-update manifest with those bytes keeps the game's digest check
     /// from seeing a file that no longer matches its recorded hash.
-    let stealth: Bool = false
+    let stealth: Bool
+
+    init(
+        id: String,
+        titleKey: String,
+        subtitleKey: String,
+        category: PatchCategory,
+        tab: AimbotTab?,
+        slot: PatchSlot,
+        packageNames: [String],
+        badge: String?,
+        noteKey: String?,
+        stealth: Bool = false
+    ) {
+        self.id = id
+        self.titleKey = titleKey
+        self.subtitleKey = subtitleKey
+        self.category = category
+        self.tab = tab
+        self.slot = slot
+        self.packageNames = packageNames
+        self.badge = badge
+        self.noteKey = noteKey
+        self.stealth = stealth
+    }
 
     static func == (lhs: PatchProduct, rhs: PatchProduct) -> Bool {
         lhs.id == rhs.id
