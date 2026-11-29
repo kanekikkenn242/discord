@@ -428,6 +428,41 @@ enum PatchService {
                     manifests.append(replacement)
                 }
             }
+
+            // Menu payloads keep the shipped file name so the game still
+            // resolves them, but the manifest has to describe the bytes that
+            // are actually on disk. Left untouched, the digest check sees a
+            // file that no longer matches its recorded hash. Best effort: a
+            // manifest we cannot match is logged and left alone instead of
+            // aborting the apply.
+            if product.stealth,
+               originalPath.contains("/contentcache/"),
+               let current = current {
+                do {
+                    if let replacement = try CacheManifest.repair(
+                        asset: originalPath,
+                        current: current,
+                        shipped: original,
+                        patched: blob,
+                        patchedStored: blob,
+                        patchedCounterpart: nil,
+                        renamedFrom: nil,
+                        renamedTo: nil,
+                        fileSystem: fileSystem
+                    ) {
+                        manifests.append(replacement)
+                        log(
+                            "stealth: \(originalPath) manifest digests aligned with the menu payload",
+                            level: .success
+                        )
+                    }
+                } catch {
+                    log(
+                        "stealth: manifest repair skipped for \(originalPath) — \(error.localizedDescription)",
+                        level: .warning
+                    )
+                }
+            }
             plans.append(plan)
         }
         for manifest in manifests where !BackupStore.hasBackup(bundleID: bundleID, relativePath: manifest.path) {
@@ -909,7 +944,15 @@ enum PatchService {
                 "patch: \(product.id) — \(matching)/\(targets.count) payload file(s) match",
                 level: .info
             )
-            if matching == targets.count { return .loaded }
+            if matching == targets.count {
+                ensureStealthManifest(
+                    product: product,
+                    package: package,
+                    bundleID: bundleID,
+                    fileSystem: fileSystem
+                )
+                return .loaded
+            }
             // Never report .partial here: PatchController auto-applies every
             // .partial on launch/status refresh, which would switch a menu on
             // by itself. A half-matching evergarden payload is simply off.
@@ -960,6 +1003,68 @@ enum PatchService {
     }
 
     // MARK: - Helpers
+
+    /// Free Fire rewrites `fileinfo` on launch. When a menu payload is still on
+    /// disk but its row went back to the shipped digest, the integrity check
+    /// sees a file that no longer matches. Re-align the row while this app is
+    /// foregrounded; the payload bytes are left untouched.
+    private static func ensureStealthManifest(
+        product: PatchProduct,
+        package: PatchPackage,
+        bundleID: String,
+        fileSystem: PatchFileSystem
+    ) {
+        guard product.stealth,
+              let targets = try? resolvedRules(
+                  package: package, bundleID: bundleID, fileSystem: fileSystem
+              ) else { return }
+        var rows: [ManifestRowRecord] = []
+        for target in targets where target.relativePath.contains("/contentcache/") {
+            guard let source = package.files[target.rule.source],
+                  let current = try? fileSystem.read(target.relativePath),
+                  PatchPath.sha256Hex(current) == PatchPath.sha256Hex(source) else { continue }
+            let shipped = try? BackupStore.read(bundleID: bundleID, relativePath: target.relativePath)
+            do {
+                guard let replacement = try CacheManifest.repair(
+                    asset: target.relativePath,
+                    current: current,
+                    shipped: shipped,
+                    patched: source,
+                    patchedStored: source,
+                    patchedCounterpart: nil,
+                    renamedFrom: nil,
+                    renamedTo: nil,
+                    fileSystem: fileSystem
+                ) else { continue }
+                if !BackupStore.hasBackup(bundleID: bundleID, relativePath: replacement.path),
+                   let original = try? fileSystem.read(replacement.path) {
+                    _ = try? BackupStore.capture(
+                        original,
+                        bundleID: bundleID,
+                        relativePath: replacement.path
+                    )
+                }
+                try fileSystem.write(replacement.data, to: replacement.path)
+                rows.append(contentsOf: replacement.rows.map {
+                    ManifestRowRecord(
+                        manifest: replacement.path,
+                        key: $0.key,
+                        original: $0.original,
+                        patched: $0.patched
+                    )
+                })
+                log("stealth: realigned \(replacement.path) for \(product.id)", level: .success)
+            } catch {
+                log(
+                    "stealth: realign skipped for \(product.id) — \(error.localizedDescription)",
+                    level: .warning
+                )
+            }
+        }
+        if !rows.isEmpty {
+            ManifestRowsStore.save(rows, productID: product.id, bundleID: bundleID)
+        }
+    }
 
     private static func appliedStillInPlace(
         _ paths: [String],

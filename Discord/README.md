@@ -172,6 +172,16 @@ with the package-id AAD, and turns the project rules into the same
 files/digests/rules shape the patch engine already applies. It is bundled under
 `Discord/Patches/`, and its card lives in the PARTIDAS tab.
 
+Menu rows (`fluck_menu`, `ever_*`, `dope_painel`, `dope_aimbot_esp`) carry
+`stealth: true`. Their payload keeps the shipped file name, so the game still
+resolves it, but the apply now repairs the `fileinfo` digest/size row in place
+to match the written bytes; the game's integrity check no longer sees a
+content-addressed file whose recorded hash is stale. The three-second refresh
+is also gated on this app being foregrounded — a backgrounded app means Free
+Fire is active, and rewriting its container mid-match is an integrity event.
+Stealth manifest repairs are best effort: a row the app cannot identify is
+logged and left untouched instead of failing the apply.
+
 `HS KOKA` (`aimneck_hs`) renames the head bone to `bone_Neck` and the pelvis
 bone `bone_Hips` to `bone_Head` in both rigs, from the 46,096-byte bundle the
 device actually loads (`patches/src/asset_avatar_device.raw`). Every name keeps

@@ -1,5 +1,6 @@
 import Foundation
 import Combine
+import UIKit
 
 @MainActor
 final class PatchController: ObservableObject {
@@ -28,6 +29,11 @@ final class PatchController: ObservableObject {
         ) { [weak self] _ in
             guard let self else { return }
             Task { @MainActor in
+                // This app in the background means Free Fire is foregrounded.
+                // Rewriting its container every three seconds during a match
+                // is an integrity event the anticheat can see; only refresh
+                // while the user is actually in this app.
+                guard UIApplication.shared.applicationState == .active else { return }
                 guard self.statuses.values.contains(where: { $0.isLoaded }) else { return }
                 self.refresh(game: game)
             }

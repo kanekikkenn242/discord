@@ -85,6 +85,10 @@ struct PatchProduct: Identifiable, Equatable {
     let packageNames: [String]
     let badge: String?
     let noteKey: String?
+    /// Menu payloads overwrite a content-addressed asset in place. Aligning
+    /// the hot-update manifest with those bytes keeps the game's digest check
+    /// from seeing a file that no longer matches its recorded hash.
+    let stealth: Bool = false
 
     static func == (lhs: PatchProduct, rhs: PatchProduct) -> Bool {
         lhs.id == rhs.id
@@ -120,10 +124,10 @@ enum FreeFireCatalog {
         // PARTIDAS
         PatchProduct(id: "dope_painel", titleKey: "dope.fn.painel", subtitleKey: "dope.sub.assembly",
                      category: .fps, tab: nil, slot: .fps,
-                     packageNames: ["dope_painel"], badge: nil, noteKey: nil),
+                     packageNames: ["dope_painel"], badge: nil, noteKey: nil, stealth: true),
         PatchProduct(id: "dope_aimbot_esp", titleKey: "dope.fn.aimbotEsp", subtitleKey: "dope.sub.assembly",
                      category: .fps, tab: nil, slot: .fps,
-                     packageNames: ["dope_aimbot_esp"], badge: nil, noteKey: nil),
+                     packageNames: ["dope_aimbot_esp"], badge: nil, noteKey: nil, stealth: true),
         PatchProduct(id: "dope_fps", titleKey: "dope.fn.fps", subtitleKey: "dope.sub.fpsLimit",
                      category: .fps, tab: nil, slot: .fps,
                      packageNames: ["dope_fps"], badge: nil, noteKey: nil),
@@ -131,21 +135,21 @@ enum FreeFireCatalog {
         // FLUCK — schema-v3 menu package from the 3105 editor.
         PatchProduct(id: "fluck_menu", titleKey: "dope.fn.fluckMenu", subtitleKey: "dope.sub.fluckMenu",
                      category: .partidas, tab: nil, slot: .fps,
-                     packageNames: ["FLUCK.V1.0.0"], badge: "MENU", noteKey: nil),
+                     packageNames: ["FLUCK.V1.0.0"], badge: "MENU", noteKey: nil, stealth: true),
 
         // evergarden / dope 8.0 — PARTIDAS (stessa ordinamento della schermata)
         PatchProduct(id: "ever_assem3", titleKey: "dope.fn.fluoriteMenu", subtitleKey: "dope.sub.assembly8",
                      category: .partidas, tab: nil, slot: .fps,
-                     packageNames: ["ever_assem3"], badge: nil, noteKey: nil),
+                     packageNames: ["ever_assem3"], badge: nil, noteKey: nil, stealth: true),
         PatchProduct(id: "ever_ass", titleKey: "dope.fn.auroraMenu", subtitleKey: "dope.sub.assembly8",
                      category: .partidas, tab: nil, slot: .fps,
-                     packageNames: ["ever_ass"], badge: nil, noteKey: nil),
+                     packageNames: ["ever_ass"], badge: nil, noteKey: nil, stealth: true),
         PatchProduct(id: "ever_reset_guest", titleKey: "dope.fn.resetGuest", subtitleKey: "dope.sub.resetGuest",
                      category: .partidas, tab: nil, slot: .fps,
-                     packageNames: ["ever_reset_guest"], badge: nil, noteKey: nil),
+                     packageNames: ["ever_reset_guest"], badge: nil, noteKey: nil, stealth: true),
         PatchProduct(id: "ever_asso", titleKey: "dope.fn.everExtra", subtitleKey: "dope.sub.assembly8",
                      category: .partidas, tab: nil, slot: .fps,
-                     packageNames: ["ever_asso"], badge: nil, noteKey: nil),
+                     packageNames: ["ever_asso"], badge: nil, noteKey: nil, stealth: true),
 
         // TEXTURAS
         PatchProduct(id: "texture_sielzada", titleKey: "dope.tex.sielzada", subtitleKey: "dope.sub.santino",
