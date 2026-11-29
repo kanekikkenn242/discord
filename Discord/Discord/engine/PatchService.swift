@@ -25,7 +25,7 @@ enum PatchServiceError: LocalizedError {
         case .incompatibleAsset(let detail):
             return "This patch does not match the installed game asset: \(detail). Update the patch for this game build and try again."
         case .unsupportedVersion(let version):
-            return "Unsupported .3105 version \(version) (only v1 is supported)."
+            return "Unsupported .3105 version \(version) (v1 and 3105PATCH v1–v3 are supported)."
         case .decryptionFailed(let detail):
             return "Could not decrypt the package: \(detail)."
         case .digestMismatch(let expected, let actual, let file):
@@ -611,6 +611,7 @@ enum PatchService {
             || source.hasPrefix("proxy_")
             || source.hasPrefix("dope_")
             || source.hasPrefix("ever_")
+            || source.hasPrefix("fluck_")
             || source.hasPrefix("texture_")
     }
 
@@ -887,11 +888,11 @@ enum PatchService {
         guard let url = FreeFireCatalog.packageURL(for: product) else {
             return .packageMissing
         }
-        // evergarden assembly rows all write to the SAME codepatch file. The
-        // generic "differs from backup" check would report every one of them
-        // as loaded at once. Compare the real bytes instead, so only the
+        // evergarden and FLUCK menu rows all write to the SAME codepatch file.
+        // The generic "differs from backup" check would report every one of
+        // them as loaded at once. Compare the real bytes instead, so only the
         // product whose payload is actually on disk is shown as active.
-        if product.id.hasPrefix("ever_"),
+        if product.id.hasPrefix("ever_") || product.id.hasPrefix("fluck_"),
            let package = try? PatchPackage.load(from: url),
            let targets = try? resolvedRules(
              package: package, bundleID: bundleID, fileSystem: fileSystem

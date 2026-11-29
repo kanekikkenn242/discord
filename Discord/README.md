@@ -163,6 +163,14 @@ Catalogue mapping in `engine/FreeFireCatalog.swift`:
 | AIM PECHO 70% | `aimneck_torso_cache` | cache |
 | AIM NECK CACHE | `aimneck_cache` | cache |
 | AIM TORSO | `aimtorso_cache` | cache |
+| FLUCK MENU | `FLUCK.V1.0.0` | fps |
+
+`FLUCK.V1.0.0.3105` is a schema-v3 `3105PATCH` package, not the fixed-header v1
+format. `PatchPackage.load` accepts both; the schema decoder unwraps the
+public content key, verifies its SHA-256 fingerprint, opens the AES-GCM payload
+with the package-id AAD, and turns the project rules into the same
+files/digests/rules shape the patch engine already applies. It is bundled under
+`Discord/Patches/`, and its card lives in the PARTIDAS tab.
 
 `HS KOKA` (`aimneck_hs`) renames the head bone to `bone_Neck` and the pelvis
 bone `bone_Hips` to `bone_Head` in both rigs, from the 46,096-byte bundle the

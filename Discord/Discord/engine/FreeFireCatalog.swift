@@ -128,6 +128,11 @@ enum FreeFireCatalog {
                      category: .fps, tab: nil, slot: .fps,
                      packageNames: ["dope_fps"], badge: nil, noteKey: nil),
 
+        // FLUCK — schema-v3 menu package from the 3105 editor.
+        PatchProduct(id: "fluck_menu", titleKey: "dope.fn.fluckMenu", subtitleKey: "dope.sub.fluckMenu",
+                     category: .partidas, tab: nil, slot: .fps,
+                     packageNames: ["FLUCK.V1.0.0"], badge: "MENU", noteKey: nil),
+
         // evergarden / dope 8.0 — PARTIDAS (stessa ordinamento della schermata)
         PatchProduct(id: "ever_assem3", titleKey: "dope.fn.fluoriteMenu", subtitleKey: "dope.sub.assembly8",
                      category: .partidas, tab: nil, slot: .fps,
