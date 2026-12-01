@@ -357,6 +357,7 @@ private struct DopeFilesView: View {
     @State private var query = ""
     @State private var targets: [PatchTarget] = []
     @State private var isLoading = false
+    @State private var browseTarget: PatchTarget?
 
     private var filteredTargets: [PatchTarget] {
         let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -432,13 +433,6 @@ private struct DopeFilesView: View {
                     }
                 }
 
-                if let selected = state.selectedContainer, case .container = selected {
-                    ContainerFilesView(
-                        target: state.patchTarget,
-                        allowKernel: state.kernelApplicable
-                    )
-                }
-
                 Text("evergarden \(state.version)")
                     .font(.system(size: 9))
                     .foregroundStyle(.secondary)
@@ -448,6 +442,44 @@ private struct DopeFilesView: View {
             .padding(.top, 10)
         }
         .onAppear { reload() }
+        .sheet(item: $browseTarget) { target in
+            NavigationStack {
+                ScrollView(showsIndicators: false) {
+                    VStack(spacing: 12) {
+                        HStack(spacing: 8) {
+                            Image(systemName: icon(for: target))
+                                .foregroundStyle(Theme.orange)
+                            Text(target.bundleID)
+                                .font(.system(size: 10, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                            Spacer(minLength: 4)
+                        }
+                        ContainerFilesView(
+                            target: target,
+                            allowKernel: state.kernelApplicable
+                        )
+                        .id(target.bundleID)
+                    }
+                    .padding(14)
+                }
+                .background(
+                    LinearGradient(
+                        colors: [Color(hex: 0x17171F), Color(hex: 0x07070B)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                    .ignoresSafeArea()
+                )
+                .navigationTitle(target.displayName)
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .navigationBarTrailing) {
+                        Button(t("common.close")) { browseTarget = nil }
+                    }
+                }
+            }
+        }
     }
 
     /// `bad_query_list` walks inode numbers up to two million when the sandbox
@@ -469,6 +501,7 @@ private struct DopeFilesView: View {
     private func containerRow(_ target: PatchTarget) -> some View {
         let selected = state.patchTarget.bundleID == target.bundleID
         return Button {
+            browseTarget = target
             switch target {
             case .game:
                 state.selectedContainer = nil

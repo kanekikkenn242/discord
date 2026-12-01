@@ -214,6 +214,33 @@ struct LocalPatchFileSystem: PatchFileSystem {
         return notes.isEmpty ? "no candidate directory is readable" : notes.joined(separator: " | ")
     }
 
+    /// Resolves a path inside the data container without requiring it to be a
+    /// file. The browser renames, copies and deletes directories too, and
+    /// `targetURL` intentionally only accepts patchable files.
+    private func containerURL(_ relativePath: String) throws -> URL {
+        let safe = try PatchPath.safeRelative(relativePath)
+        let url = URL(fileURLWithPath: rootPath)
+            .appendingPathComponent(safe)
+            .standardizedFileURL
+        guard (url.path as NSString).standardizingPath.hasPrefix(rootPath + "/") else {
+            throw PatchServiceError.unsafePath(relativePath)
+        }
+        return url
+    }
+
+    /// Patch operations resolve to the hot-update/bundle copy; browser
+    /// operations fall back to the container tree when the path is a folder.
+    private func existingURL(_ relativePath: String) throws -> URL {
+        if let url = try? targetURL(relativePath) {
+            return url
+        }
+        let url = try containerURL(relativePath)
+        guard FileManager.default.fileExists(atPath: url.path) else {
+            throw PatchServiceError.targetMissing(relativePath)
+        }
+        return url
+    }
+
     /// A hot-update bundle is stored as `<logical name>.<token>`, and the token
     /// is minted per download, so the shipped `<name>.<ext>~2F<token>~3D` rule
     /// can never match by name. When the exact path is absent the mirrored
@@ -389,7 +416,7 @@ struct LocalPatchFileSystem: PatchFileSystem {
     }
 
     func delete(_ relativePath: String) throws {
-        try FileManager.default.removeItem(at: try targetURL(relativePath))
+        try FileManager.default.removeItem(at: try existingURL(relativePath))
     }
 
     /// Renames inside the directory the asset already lives in, so a hot-update
@@ -453,9 +480,17 @@ struct LocalPatchFileSystem: PatchFileSystem {
             ? rootPath
             : URL(fileURLWithPath: rootPath).appendingPathComponent(safe).path
         let manager = FileManager.default
-        let names = (try? manager.contentsOfDirectory(atPath: directory)) ?? []
+        var names = (try? manager.contentsOfDirectory(atPath: directory)) ?? []
+        if names.isEmpty, safe.isEmpty {
+            // A container root that is empty on the first read may simply lack a
+            // sandbox token on a re-signed build; grant it once and retry.
+            if ContainerStore.activateSandboxAccess(to: rootPath),
+               let refreshed = try? manager.contentsOfDirectory(atPath: directory) {
+                names = refreshed
+            }
+        }
         var result: [(name: String, isDirectory: Bool, size: Int, modifiedAt: Date)] = []
-        for name in names.sorted() {
+        for name in names.sorted() where !name.hasPrefix(".") {
             let full = (directory as NSString).appendingPathComponent(name)
             var isDirectory: ObjCBool = false
             guard manager.fileExists(atPath: full, isDirectory: &isDirectory) else { continue }
@@ -471,7 +506,7 @@ struct LocalPatchFileSystem: PatchFileSystem {
 
     func createDirectory(at relativePath: String) throws {
         let safe = try PatchPath.safeRelative(relativePath)
-        let url = URL(fileURLWithPath: rootPath).appendingPathComponent(safe).standardizedFileURL
+        let url = try containerURL(relativePath)
         guard (url.path as NSString).standardizingPath.hasPrefix(rootPath + "/") else {
             throw PatchServiceError.unsafePath(relativePath)
         }
@@ -483,9 +518,8 @@ struct LocalPatchFileSystem: PatchFileSystem {
     }
 
     func rename(from relativePath: String, to destination: String) throws {
-        let source = try targetURL(relativePath)
-        let safe = try PatchPath.safeRelative(destination)
-        let target = URL(fileURLWithPath: rootPath).appendingPathComponent(safe).standardizedFileURL
+        let source = try existingURL(relativePath)
+        let target = try containerURL(destination)
         guard (target.path as NSString).standardizingPath.hasPrefix(rootPath + "/") else {
             throw PatchServiceError.unsafePath(destination)
         }
@@ -496,9 +530,9 @@ struct LocalPatchFileSystem: PatchFileSystem {
     }
 
     func copy(from relativePath: String, to destination: String) throws {
-        let source = try targetURL(relativePath)
+        let source = try existingURL(relativePath)
         let safe = try PatchPath.safeRelative(destination)
-        let target = URL(fileURLWithPath: rootPath).appendingPathComponent(safe).standardizedFileURL
+        let target = try containerURL(destination)
         guard (target.path as NSString).standardizingPath.hasPrefix(rootPath + "/") else {
             throw PatchServiceError.unsafePath(destination)
         }

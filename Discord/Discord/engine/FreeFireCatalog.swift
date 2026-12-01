@@ -27,9 +27,11 @@ enum FreeFireGame: String, CaseIterable, Identifiable, Codable {
     }
 }
 
-enum PatchTarget: Hashable {
+enum PatchTarget: Hashable, Identifiable {
     case game(FreeFireGame)
     case container(bundleID: String, displayName: String)
+
+    var id: String { bundleID }
 
     var bundleID: String {
         switch self {

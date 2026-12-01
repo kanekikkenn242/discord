@@ -449,6 +449,14 @@ enum ContainerStore {
         return activateBadQuery(path)
     }
 
+    /// Part-domain traversal (`bad_query`) for a directory tree. The 3105
+    /// browser grants the app-data root before reading container metadata;
+    /// without that grant a re-signed build only sees the containers it
+    /// already holds sandbox tokens for.
+    static func activateTraversalGrant(to path: String) -> Bool {
+        activateBadQuery(path)
+    }
+
     private static let badQueryLock = NSLock()
     /// Consumed extensions stay consumed for the life of the process, so the
     /// handles are kept instead of released.
@@ -819,6 +827,95 @@ enum ContainerStore {
         let canonicalPath = PatchPath.canonicalContainerPath(path)
         guard canonicalPath.hasPrefix(canonicalRoot + "/") else { return false }
         return UUID(uuidString: (canonicalPath as NSString).lastPathComponent) != nil
+    }
+
+    /// Installed-app catalogue from LaunchServices. This is the primary
+    /// source used by the 3105 Files tab: it names every app and usually
+    /// reports its data-container path, even when MCM class-2 enumeration is
+    /// denied to a re-signed build.
+    static func installedAppCatalog() -> [(
+        bundleID: String, displayName: String, containerPath: String
+    )] {
+        let raw = MCMInstalledAppInfo() as? [String: Any] ?? [:]
+        var result: [(bundleID: String, displayName: String, containerPath: String)] = []
+        for (key, value) in raw {
+            guard let bundleID = key as? String,
+                  !bundleID.isEmpty,
+                  let info = value as? [String: Any] else { continue }
+
+            var path = info["container"] as? String ?? ""
+            if path.isEmpty,
+               let resolved = MCMActivateContainerPath(2, bundleID, false, nil),
+               isApplicationContainerPath(resolved) {
+                path = resolved
+            }
+            guard !path.isEmpty, isApplicationContainerPath(path) else { continue }
+
+            noteContainerPath(path, bundleID: bundleID)
+            result.append((
+                bundleID: bundleID,
+                displayName: info["name"] as? String ?? "",
+                containerPath: PatchPath.canonicalContainerPath(path)
+            ))
+        }
+        log("patch: LaunchServices catalog returned \(result.count) apps")
+        return result
+    }
+
+    /// Every app container the device will name. Mirrors the 3105 discovery
+    /// order: LaunchServices first, then MCM class-2 identifiers, then a
+    /// traversal-granted walk of the data root. The filesystem pass is what
+    /// recovers names on builds where both MCM queries are refused.
+    static func installedContainers() -> [ContainerMetadata] {
+        var ordered: [ContainerMetadata] = []
+        var seen: Set<String> = []
+
+        func append(_ bundleID: String, _ displayName: String) {
+            let identifier = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !identifier.isEmpty, seen.insert(identifier).inserted else { return }
+            ordered.append(ContainerMetadata(bundleID: identifier, displayName: displayName))
+        }
+
+        for app in installedAppCatalog() {
+            append(app.bundleID, app.displayName)
+        }
+
+        // Class 2 is the app-data container class. Resolving each identifier
+        // also activates its sandbox token, so a container that LaunchServices
+        // did not report is still browsable afterwards.
+        var enumerationError: NSString?
+        let identifiers = MCMEnumerateIdentifiersForClass(2, 1_024, &enumerationError) as? [String] ?? []
+        if identifiers.isEmpty {
+            log(
+                "patch: MCM class-2 enumeration unavailable — "
+                    + (enumerationError.map(String.init) ?? "no identifiers"),
+                level: .info
+            )
+        }
+        for bundleID in identifiers where !seen.contains(bundleID) {
+            var lookupError: NSString?
+            guard let path = MCMActivateContainerPath(2, bundleID, false, &lookupError),
+                  isApplicationContainerPath(path) else { continue }
+            let name = readContainerMetadata(containerPath: path)?.displayName ?? ""
+            append(bundleID, name)
+        }
+
+        // The root traversal grant is the 3105 fallback: it makes every
+        // container's metadata plist readable, and the xattr names the
+        // container even when the plist itself is missing.
+        _ = activateTraversalGrant(to: appDataRoot)
+        for directory in enumerateDirectories(path: appDataRoot) {
+            guard isApplicationContainerPath(directory) else { continue }
+            if let metadata = readContainerMetadata(containerPath: directory) {
+                append(metadata.bundleID, metadata.displayName)
+            } else if let identifier = MCMContainerIdentifierForPath(directory),
+                      !identifier.isEmpty {
+                append(identifier, "")
+            }
+        }
+
+        log("patch: container catalog resolved \(ordered.count) apps")
+        return ordered
     }
 
     static func enumerateDirectories(path: String) -> [String] {

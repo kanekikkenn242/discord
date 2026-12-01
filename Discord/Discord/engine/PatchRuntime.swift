@@ -146,11 +146,18 @@ enum PatchRuntime {
             return nil
         }
         let fileManager = FileManager.default
-        let documents = (root as NSString).appendingPathComponent("Documents")
-        if (try? fileManager.contentsOfDirectory(atPath: documents)) != nil {
+        if (try? fileManager.contentsOfDirectory(atPath: root)) != nil {
             return root
         }
-        if (try? fileManager.contentsOfDirectory(atPath: root)) != nil {
+        // MCM can hand back the path without a token on a re-signed build.
+        // One traversal grant makes the whole container readable, which the
+        // file browser needs because it starts at the container root.
+        if ContainerStore.activateSandboxAccess(to: root),
+           (try? fileManager.contentsOfDirectory(atPath: root)) != nil {
+            return root
+        }
+        let documents = (root as NSString).appendingPathComponent("Documents")
+        if (try? fileManager.contentsOfDirectory(atPath: documents)) != nil {
             return root
         }
         return nil

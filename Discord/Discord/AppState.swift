@@ -123,10 +123,8 @@ final class AppState: ObservableObject {
         }
 
         add("com.yangjiii.3105", "3105")
-        for directory in ContainerStore.enumerateDirectories(path: ContainerStore.appDataRoot) {
-            guard let metadata = ContainerStore.readContainerMetadata(containerPath: directory),
-                  metadata.bundleID != "com.yangjiii.3105" else { continue }
-            add(metadata.bundleID, metadata.displayName)
+        for container in ContainerStore.installedContainers() {
+            add(container.bundleID, container.displayName)
         }
         return targets
     }
