@@ -496,13 +496,25 @@ struct LocalPatchFileSystem: PatchFileSystem {
     }
 
     func copy(from relativePath: String, to destination: String) throws {
-        let data = try read(relativePath)
+        let source = try targetURL(relativePath)
         let safe = try PatchPath.safeRelative(destination)
         let target = URL(fileURLWithPath: rootPath).appendingPathComponent(safe).standardizedFileURL
         guard (target.path as NSString).standardizingPath.hasPrefix(rootPath + "/") else {
             throw PatchServiceError.unsafePath(destination)
         }
-        try data.write(to: target, options: .atomic)
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: source.path, isDirectory: &isDirectory) else {
+            throw PatchServiceError.targetMissing(relativePath)
+        }
+        if FileManager.default.fileExists(atPath: target.path) {
+            try FileManager.default.removeItem(at: target)
+        }
+        if isDirectory.boolValue {
+            try FileManager.default.copyItem(at: source, to: target)
+        } else {
+            let data = try read(relativePath)
+            try data.write(to: target, options: .atomic)
+        }
     }
 
     func manifestTokens(at relativePath: String, for logical: String) -> [String] {

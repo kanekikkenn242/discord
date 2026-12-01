@@ -54,6 +54,7 @@ struct ContainerFilesView: View {
     @State private var nameInput = ""
     @State private var relativePath = ""
     @State private var showImporter = false
+    @State private var replaceTarget: String?
     @State private var pendingDelete = false
     @State private var note: String?
     @State private var errorText: String?
@@ -126,7 +127,10 @@ struct ContainerFilesView: View {
                     if !clipboard.isEmpty {
                         Button(t("container.file.paste")) { paste() }
                     }
-                    Button(t("container.file.import")) { showImporter = true }
+                    Button(t("container.file.import")) {
+                        replaceTarget = nil
+                        showImporter = true
+                    }
                     Button(t("container.file.newFile")) { present(.createFile) }
                     Button(t("container.file.newFolder")) { present(.createFolder) }
                 } label: {
@@ -173,7 +177,10 @@ struct ContainerFilesView: View {
                 .disableAutocorrection(true)
 
             HStack(spacing: 8) {
-                Button(t("container.file.replace")) { showImporter = true }
+                Button(t("container.file.replace")) {
+                    replaceTarget = relativePath
+                    showImporter = true
+                }
                     .disabled(busy || relativePath.isEmpty)
                 Button(t("container.file.inspect")) { inspect() }
                     .disabled(busy || relativePath.isEmpty)
@@ -196,12 +203,14 @@ struct ContainerFilesView: View {
         .fileImporter(
             isPresented: $showImporter,
             allowedContentTypes: [.data],
-            allowsMultipleSelection: true
+            allowsMultipleSelection: replaceTarget == nil
         ) { result in
             switch result {
             case .success(let urls):
-                importFiles(urls)
+                importFiles(urls, replacePath: replaceTarget)
+                replaceTarget = nil
             case .failure(let error):
+                replaceTarget = nil
                 errorText = error.localizedDescription
             }
         }
@@ -368,28 +377,47 @@ struct ContainerFilesView: View {
         selectedIDs.removeAll()
     }
 
-    private func importFiles(_ urls: [URL]) {
+    private func importFiles(_ urls: [URL], replacePath: String?) {
         guard !urls.isEmpty else { return }
         // Security-scoped URLs are only valid during the picker callback, so
         // capture the bytes before the detached backend call starts.
-        var payloads: [(path: String, data: Data)] = []
+        var payloads: [(name: String, data: Data)] = []
         for url in urls {
             let accessing = url.startAccessingSecurityScopedResource()
             let data = try? Data(contentsOf: url)
             if accessing { url.stopAccessingSecurityScopedResource() }
             guard let data else { continue }
-            payloads.append((join(directory, url.lastPathComponent), data))
+            payloads.append((url.lastPathComponent, data))
         }
         guard !payloads.isEmpty else {
             errorText = "Could not read the selected files."
             return
         }
+
+        let currentDirectory = directory
+        if let replacePath, !replacePath.isEmpty, let first = payloads.first {
+            perform { fileSystem in
+                if try fileSystem.exists(replacePath) {
+                    try fileSystem.write(first.data, to: replacePath)
+                } else {
+                    try fileSystem.create(first.data, at: replacePath)
+                }
+                let written = try fileSystem.read(replacePath)
+                guard written == first.data else {
+                    throw PatchServiceError.verificationFailed(replacePath)
+                }
+                return "Replaced \(replacePath) with \(first.name) (\(first.data.count) B)"
+            }
+            return
+        }
+
         perform { fileSystem in
             for payload in payloads {
-                if try fileSystem.exists(payload.path) {
-                    try fileSystem.write(payload.data, to: payload.path)
+                let path = self.join(currentDirectory, payload.name)
+                if try fileSystem.exists(path) {
+                    try fileSystem.write(payload.data, to: path)
                 } else {
-                    try fileSystem.create(payload.data, at: payload.path)
+                    try fileSystem.create(payload.data, at: path)
                 }
             }
             return "Imported \(payloads.count) file(s)"
