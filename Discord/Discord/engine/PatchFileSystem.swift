@@ -31,7 +31,14 @@ protocol PatchFileSystem {
     func files(in relativeDirectory: String, prefix: String) -> [(name: String, size: Int)]
     /// Entries of a container directory, used by the app-container browser.
     /// Pairing/AFC has no directory-list call, so the default is empty there.
-    func entries(in relativeDirectory: String) -> [(name: String, isDirectory: Bool, size: Int)]
+    func entries(in relativeDirectory: String) -> [(
+        name: String, isDirectory: Bool, size: Int, modifiedAt: Date
+    )]
+    /// File-manager operations used by the container browser. Backends that
+    /// cannot express an operation use the default `noAccess` implementation.
+    func createDirectory(at relativePath: String) throws
+    func rename(from relativePath: String, to destination: String) throws
+    func copy(from relativePath: String, to destination: String) throws
     /// Digest tokens recorded in a hot-update `fileinfo` for a logical asset.
     /// The file whose name carries one of these tokens is the one the game
     /// actually loads.
@@ -63,8 +70,22 @@ extension PatchFileSystem {
         []
     }
 
-    func entries(in relativeDirectory: String) -> [(name: String, isDirectory: Bool, size: Int)] {
+    func entries(in relativeDirectory: String) -> [(
+        name: String, isDirectory: Bool, size: Int, modifiedAt: Date
+    )] {
         []
+    }
+
+    func createDirectory(at relativePath: String) throws {
+        throw PatchServiceError.noAccess("\(backendName) cannot create a directory")
+    }
+
+    func rename(from relativePath: String, to destination: String) throws {
+        throw PatchServiceError.noAccess("\(backendName) cannot rename \(relativePath)")
+    }
+
+    func copy(from relativePath: String, to destination: String) throws {
+        throw PatchServiceError.noAccess("\(backendName) cannot copy \(relativePath)")
     }
 
     func manifestTokens(at relativePath: String, for logical: String) -> [String] {
@@ -424,24 +445,64 @@ struct LocalPatchFileSystem: PatchFileSystem {
         return result.sorted { $0.name < $1.name }
     }
 
-    func entries(in relativeDirectory: String) -> [(name: String, isDirectory: Bool, size: Int)] {
+    func entries(in relativeDirectory: String) -> [(
+        name: String, isDirectory: Bool, size: Int, modifiedAt: Date
+    )] {
         let safe = (try? PatchPath.safeRelative(relativeDirectory)) ?? relativeDirectory
         let directory = safe.isEmpty
             ? rootPath
             : URL(fileURLWithPath: rootPath).appendingPathComponent(safe).path
         let manager = FileManager.default
         let names = (try? manager.contentsOfDirectory(atPath: directory)) ?? []
-        var result: [(name: String, isDirectory: Bool, size: Int)] = []
+        var result: [(name: String, isDirectory: Bool, size: Int, modifiedAt: Date)] = []
         for name in names.sorted() {
             let full = (directory as NSString).appendingPathComponent(name)
             var isDirectory: ObjCBool = false
             guard manager.fileExists(atPath: full, isDirectory: &isDirectory) else { continue }
+            let attributes = try? manager.attributesOfItem(atPath: full)
             let size = isDirectory.boolValue
                 ? 0
-                : ((try? manager.attributesOfItem(atPath: full)[.size] as? NSNumber)?.intValue ?? 0)
-            result.append((name, isDirectory.boolValue, size))
+                : ((attributes?[.size] as? NSNumber)?.intValue ?? 0)
+            let modified = (attributes?[.modificationDate] as? Date) ?? .distantPast
+            result.append((name, isDirectory.boolValue, size, modified))
         }
         return result
+    }
+
+    func createDirectory(at relativePath: String) throws {
+        let safe = try PatchPath.safeRelative(relativePath)
+        let url = URL(fileURLWithPath: rootPath).appendingPathComponent(safe).standardizedFileURL
+        guard (url.path as NSString).standardizingPath.hasPrefix(rootPath + "/") else {
+            throw PatchServiceError.unsafePath(relativePath)
+        }
+        try FileManager.default.createDirectory(
+            at: url,
+            withIntermediateDirectories: false,
+            attributes: nil
+        )
+    }
+
+    func rename(from relativePath: String, to destination: String) throws {
+        let source = try targetURL(relativePath)
+        let safe = try PatchPath.safeRelative(destination)
+        let target = URL(fileURLWithPath: rootPath).appendingPathComponent(safe).standardizedFileURL
+        guard (target.path as NSString).standardizingPath.hasPrefix(rootPath + "/") else {
+            throw PatchServiceError.unsafePath(destination)
+        }
+        if FileManager.default.fileExists(atPath: target.path) {
+            try FileManager.default.removeItem(at: target)
+        }
+        try FileManager.default.moveItem(at: source, to: target)
+    }
+
+    func copy(from relativePath: String, to destination: String) throws {
+        let data = try read(relativePath)
+        let safe = try PatchPath.safeRelative(destination)
+        let target = URL(fileURLWithPath: rootPath).appendingPathComponent(safe).standardizedFileURL
+        guard (target.path as NSString).standardizingPath.hasPrefix(rootPath + "/") else {
+            throw PatchServiceError.unsafePath(destination)
+        }
+        try data.write(to: target, options: .atomic)
     }
 
     func manifestTokens(at relativePath: String, for logical: String) -> [String] {
