@@ -29,6 +29,9 @@ protocol PatchFileSystem {
     /// texture payload is matched to the local bundle by size, not by the
     /// index baked into the injector's URL.
     func files(in relativeDirectory: String, prefix: String) -> [(name: String, size: Int)]
+    /// Entries of a container directory, used by the app-container browser.
+    /// Pairing/AFC has no directory-list call, so the default is empty there.
+    func entries(in relativeDirectory: String) -> [(name: String, isDirectory: Bool, size: Int)]
     /// Digest tokens recorded in a hot-update `fileinfo` for a logical asset.
     /// The file whose name carries one of these tokens is the one the game
     /// actually loads.
@@ -57,6 +60,10 @@ extension PatchFileSystem {
     }
 
     func files(in relativeDirectory: String, prefix: String) -> [(name: String, size: Int)] {
+        []
+    }
+
+    func entries(in relativeDirectory: String) -> [(name: String, isDirectory: Bool, size: Int)] {
         []
     }
 
@@ -415,6 +422,26 @@ struct LocalPatchFileSystem: PatchFileSystem {
             result.append((name, size.intValue))
         }
         return result.sorted { $0.name < $1.name }
+    }
+
+    func entries(in relativeDirectory: String) -> [(name: String, isDirectory: Bool, size: Int)] {
+        let safe = (try? PatchPath.safeRelative(relativeDirectory)) ?? relativeDirectory
+        let directory = safe.isEmpty
+            ? rootPath
+            : URL(fileURLWithPath: rootPath).appendingPathComponent(safe).path
+        let manager = FileManager.default
+        let names = (try? manager.contentsOfDirectory(atPath: directory)) ?? []
+        var result: [(name: String, isDirectory: Bool, size: Int)] = []
+        for name in names.sorted() {
+            let full = (directory as NSString).appendingPathComponent(name)
+            var isDirectory: ObjCBool = false
+            guard manager.fileExists(atPath: full, isDirectory: &isDirectory) else { continue }
+            let size = isDirectory.boolValue
+                ? 0
+                : ((try? manager.attributesOfItem(atPath: full)[.size] as? NSNumber)?.intValue ?? 0)
+            result.append((name, isDirectory.boolValue, size))
+        }
+        return result
     }
 
     func manifestTokens(at relativePath: String, for logical: String) -> [String] {
