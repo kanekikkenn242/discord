@@ -55,6 +55,17 @@ original, and turning the toggle off writes that original back. Only one
 product per slot (avatar / cache) can be loaded at a time; enabling a second
 one restores the first before the new bytes land.
 
+## App containers
+
+Game ▸ App containers lists the patch targets: both Free Fire variants and
+every container whose bundle metadata is readable under
+`/var/mobile/Containers/Data/Application`. The 3105 app (`com.yangjiii.3105`)
+is always listed, so the category is never empty when metadata is locked down.
+Selecting a row overrides the game picked in Profile; apply, restore and
+status all resolve against that bundle ID through the same MCM / kernel /
+pairing backends. The selected container is persisted in `UserDefaults` and
+the Game header's refresh button re-reads status for it.
+
 ## Build
 
 Requirements: Xcode 16+ and [XcodeGen](https://github.com/yonaskolb/XcodeGen),

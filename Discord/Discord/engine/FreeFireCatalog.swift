@@ -27,6 +27,25 @@ enum FreeFireGame: String, CaseIterable, Identifiable, Codable {
     }
 }
 
+enum PatchTarget: Hashable {
+    case game(FreeFireGame)
+    case container(bundleID: String, displayName: String)
+
+    var bundleID: String {
+        switch self {
+        case .game(let game): return game.rawValue
+        case .container(let bundleID, _): return bundleID
+        }
+    }
+
+    var displayName: String {
+        switch self {
+        case .game(let game): return game.displayName
+        case .container(let bundleID, let name): return name.isEmpty ? bundleID : name
+        }
+    }
+}
+
 enum PatchCategory: String, CaseIterable, Identifiable {
     case aimbot
     case hologram
@@ -34,6 +53,7 @@ enum PatchCategory: String, CaseIterable, Identifiable {
     case texture
     case fps
     case partidas
+    case containers
 
     var id: String { rawValue }
 
@@ -45,6 +65,7 @@ enum PatchCategory: String, CaseIterable, Identifiable {
         case .texture: return "game.category.texture"
         case .fps: return "game.category.fps"
         case .partidas: return "game.category.partidas"
+        case .containers: return "game.category.containers"
         }
     }
 

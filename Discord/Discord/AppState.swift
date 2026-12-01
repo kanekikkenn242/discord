@@ -44,6 +44,16 @@ final class AppState: ObservableObject {
         didSet { UserDefaults.standard.set(selectedGame.rawValue, forKey: Self.gameKey) }
     }
 
+    /// A container picked in Game › App containers overrides the game target
+    /// for every patch operation. Nil means "patch the selected game".
+    @Published var selectedContainer: PatchTarget? {
+        didSet {
+            UserDefaults.standard.set(selectedContainer?.bundleID, forKey: Self.containerKey)
+        }
+    }
+
+    var patchTarget: PatchTarget { selectedContainer ?? .game(selectedGame) }
+
     @Published var musicEnabled: Bool {
         didSet {
             UserDefaults.standard.set(musicEnabled, forKey: Self.musicKey)
@@ -67,6 +77,7 @@ final class AppState: ObservableObject {
     let log = AppLog.shared
 
     private static let gameKey = "discord.selectedGame"
+    private static let containerKey = "discord.selectedContainer"
     private static let musicKey = "discord.musicEnabled"
     private static let onboardingKey = "discord.onboardingComplete"
 
@@ -85,13 +96,39 @@ final class AppState: ObservableObject {
             rawValue: defaults.string(forKey: Self.gameKey) ?? ""
         ) ?? .freeFire
 
+        if let bundleID = defaults.string(forKey: Self.containerKey), !bundleID.isEmpty {
+            selectedContainer = .container(bundleID: bundleID, displayName: bundleID)
+        }
+
         musicEnabled = defaults.bool(forKey: Self.musicKey)
         hasCompletedOnboarding = defaults.bool(forKey: Self.onboardingKey)
 
         if hasCompletedOnboarding {
             SoundPlayer.shared.setEnabled(musicEnabled)
-            patches.refresh(game: selectedGame)
+            patches.refresh(target: patchTarget)
         }
+    }
+
+    /// Containers shown in Game › App containers. Bundle metadata is read from
+    /// `/var/mobile/Containers/Data/Application` when the sandbox grant is
+    /// available; the 3105 app is always listed so the category is never empty
+    /// on a device whose metadata records are not readable.
+    static func availableContainers() -> [PatchTarget] {
+        var targets = FreeFireGame.allCases.map { PatchTarget.game($0) }
+        var seen = Set(targets.map { $0.bundleID })
+
+        func add(_ bundleID: String, _ name: String) {
+            guard !bundleID.isEmpty, seen.insert(bundleID).inserted else { return }
+            targets.append(.container(bundleID: bundleID, displayName: name))
+        }
+
+        add("com.yangjiii.3105", "3105")
+        for directory in ContainerStore.enumerateDirectories(path: ContainerStore.appDataRoot) {
+            guard let metadata = ContainerStore.readContainerMetadata(containerPath: directory),
+                  metadata.bundleID != "com.yangjiii.3105" else { continue }
+            add(metadata.bundleID, metadata.displayName)
+        }
+        return targets
     }
 
     // MARK: - Support
@@ -141,13 +178,13 @@ final class AppState: ObservableObject {
         patches.setEnabled(
             enabled,
             product: product,
-            game: selectedGame,
+            target: patchTarget,
             allowKernel: kernelApplicable
         )
     }
 
     func refreshPatches() {
-        patches.refresh(game: selectedGame)
+        patches.refresh(target: patchTarget)
     }
 
     func runKernelExploit() {
@@ -159,7 +196,7 @@ final class AppState: ObservableObject {
             await MainActor.run {
                 self.kernelRunning = false
                 self.kernelOutcome = ok
-                self.patches.refresh(game: self.selectedGame)
+                self.patches.refresh(target: self.patchTarget)
             }
         }
     }

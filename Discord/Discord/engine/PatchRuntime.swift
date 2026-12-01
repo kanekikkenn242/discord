@@ -10,8 +10,16 @@ enum PatchRuntime {
         allowKernel: Bool,
         _ body: (PatchFileSystem) throws -> T
     ) throws -> T {
-        if let root = accessibleLocalRoot(bundleID: game.rawValue) {
-            let bundle = ContainerStore.resolveApplicationBundlePath(bundleID: game.rawValue)
+        try withFileSystem(target: .game(game), allowKernel: allowKernel, body)
+    }
+
+    static func withFileSystem<T>(
+        target: PatchTarget,
+        allowKernel: Bool,
+        _ body: (PatchFileSystem) throws -> T
+    ) throws -> T {
+        if let root = accessibleLocalRoot(bundleID: target.bundleID) {
+            let bundle = ContainerStore.resolveApplicationBundlePath(bundleID: target.bundleID)
             ContainerStore.logDataContainerLayout(root)
             ContainerStore.logAssetTreeSearch(root)
             log(
@@ -22,20 +30,20 @@ enum PatchRuntime {
             return try body(LocalPatchFileSystem(
                 rootPath: root,
                 bundleRoot: bundle,
-                hotRoots: hotUpdateRoots(root: root, game: game)
+                hotRoots: hotUpdateRoots(root: root, target: target)
             ))
         }
 
         if allowKernel, shouldTryKernel {
             log("patch: local container is not readable — running kernel exploit", level: .warning)
             let started = KernelExploit.run()
-            if started, let root = accessibleLocalRoot(bundleID: game.rawValue) {
-                let bundle = ContainerStore.resolveApplicationBundlePath(bundleID: game.rawValue)
+            if started, let root = accessibleLocalRoot(bundleID: target.bundleID) {
+                let bundle = ContainerStore.resolveApplicationBundlePath(bundleID: target.bundleID)
                 log("patch: backend = kernel/MCM after exploit", level: .success)
                 return try body(LocalPatchFileSystem(
                     rootPath: root,
                     bundleRoot: bundle,
-                    hotRoots: hotUpdateRoots(root: root, game: game)
+                    hotRoots: hotUpdateRoots(root: root, target: target)
                 ))
             }
             log("patch: kernel route did not expose the container", level: .warning)
@@ -43,7 +51,7 @@ enum PatchRuntime {
 
         guard let pairingPath = PairingController.pairingFilePath() else {
             throw PatchServiceError.noAccess(
-                "MCM did not resolve \(game.rawValue) and no pairing file is installed. "
+                "MCM did not resolve \(target.bundleID) and no pairing file is installed. "
                 + "Import a pairing file, or start pairing and allow Developer Mode on this iPhone."
                 + ContainerStore.diagnosticSuffix
             )
@@ -52,12 +60,12 @@ enum PatchRuntime {
         let tunnel = try AirliftTunnel()
         defer { tunnel.close() }
 
-        log("patch: connecting pairing tunnel for \(game.rawValue)", level: .info)
+        log("patch: connecting pairing tunnel for \(target.bundleID)", level: .info)
         try tunnel.connect(pairingPath: pairingPath)
-        log("patch: tunnel connected — vending \(game.rawValue)", level: .success)
+        log("patch: tunnel connected — vending \(target.bundleID)", level: .success)
 
         do {
-            try tunnel.vendContainer(bundleID: game.rawValue)
+            try tunnel.vendContainer(bundleID: target.bundleID)
         } catch {
             // House Arrest answers with a bare device string such as
             // `InstallationLookupFailed`; on its own it reads like a bug in
@@ -70,10 +78,10 @@ enum PatchRuntime {
             // worse_query escape needs. Try it before giving up.
             if PairingRouteDiagnosis.containerPath(
                 pairingPath: pairingPath,
-                bundleID: game.rawValue
+                bundleID: target.bundleID
             ) != nil,
-               let root = ContainerStore.resolveAppContainerPath(bundleID: game.rawValue) {
-                let bundle = ContainerStore.resolveApplicationBundlePath(bundleID: game.rawValue)
+               let root = ContainerStore.resolveAppContainerPath(bundleID: target.bundleID) {
+                let bundle = ContainerStore.resolveApplicationBundlePath(bundleID: target.bundleID)
                 log(
                     "patch: backend = worse_query at \(root) after the pairing probe",
                     level: .success
@@ -81,14 +89,14 @@ enum PatchRuntime {
                 return try body(LocalPatchFileSystem(
                     rootPath: root,
                     bundleRoot: bundle,
-                    hotRoots: hotUpdateRoots(root: root, game: game)
+                    hotRoots: hotUpdateRoots(root: root, target: target)
                 ))
             }
 
             throw PatchServiceError.noAccess(
                 PairingRouteDiagnosis.explain(
                     detail: detail,
-                    game: game,
+                    target: target,
                     pairingPath: pairingPath
                 )
                 + ContainerStore.diagnosticSuffix
@@ -104,14 +112,14 @@ enum PatchRuntime {
     /// container, either under `Library/Caches/<bundle id>` or under a
     /// `Documents/contentcache/<category>/ios` tree. Every existing one is
     /// offered to the file system so asset rules resolve where the game reads.
-    private static func hotUpdateRoots(root: String, game: FreeFireGame) -> [String] {
+    private static func hotUpdateRoots(root: String, target: PatchTarget) -> [String] {
         let fileManager = FileManager.default
         var isDirectory: ObjCBool = false
         var roots: [String] = []
 
         let caches = URL(fileURLWithPath: root)
             .appendingPathComponent("Library/Caches")
-            .appendingPathComponent(game.rawValue)
+            .appendingPathComponent(target.bundleID)
         if fileManager.fileExists(atPath: caches.path, isDirectory: &isDirectory),
            isDirectory.boolValue {
             roots.append(caches.path)
@@ -159,7 +167,11 @@ enum PatchRuntime {
     }
 
     static func backendDescription(game: FreeFireGame) -> String {
-        if accessibleLocalRoot(bundleID: game.rawValue) != nil {
+        backendDescription(target: .game(game))
+    }
+
+    static func backendDescription(target: PatchTarget) -> String {
+        if accessibleLocalRoot(bundleID: target.bundleID) != nil {
             return "kernel/MCM"
         }
         if PairingController.pairingFilePath() != nil {
@@ -178,6 +190,10 @@ enum PatchRuntime {
 /// from "iOS will not hand this container out through House Arrest".
 enum PairingRouteDiagnosis {
     static func explain(detail: String, game: FreeFireGame, pairingPath: String) -> String {
+        explain(detail: detail, target: .game(game), pairingPath: pairingPath)
+    }
+
+    static func explain(detail: String, target: PatchTarget, pairingPath: String) -> String {
         let lowered = detail.lowercased()
         let lookupFailure = lowered.contains("installationlookup")
             || lowered.contains("applicationlookup")
@@ -185,35 +201,35 @@ enum PairingRouteDiagnosis {
             || lowered.contains("permission")
 
         guard lookupFailure || permissionFailure else {
-            return "House Arrest rejected the \(game.rawValue) container: \(detail)"
+            return "House Arrest rejected the \(target.bundleID) container: \(detail)"
         }
 
-        let container = containerPath(pairingPath: pairingPath, bundleID: game.rawValue)
+        let container = containerPath(pairingPath: pairingPath, bundleID: target.bundleID)
 
         if let container {
             log(
-                "patch: \(game.rawValue) is installed at \(container) — House Arrest still refused the vending",
+                "patch: \(target.bundleID) is installed at \(container) — House Arrest still refused the vending",
                 level: .warning
             )
-            return "iOS refused to open the \(game.displayName) container (\(detail)). "
+            return "iOS refused to open the \(target.displayName) container (\(detail)). "
                 + "The app is installed (\(container)), but the pairing tunnel only vends containers of "
                 + "development/enterprise-signed apps — App Store apps are refused on this iOS version. "
-                + "Use the MCM/kernel route, or sign and install the game with a development profile."
+                + "Use the MCM/kernel route, or sign and install the app with a development profile."
         }
 
-        let other = FreeFireGame.allCases.first { $0 != game }
+        let other = FreeFireGame.allCases.first { $0.rawValue != target.bundleID }
         let otherInstalled = other.flatMap {
             containerPath(pairingPath: pairingPath, bundleID: $0.rawValue)
         }
 
         if let other, let otherInstalled {
             log("patch: \(other.rawValue) is installed at \(otherInstalled)", level: .warning)
-            return "\(game.displayName) (\(game.rawValue)) is not installed on this iPhone. "
+            return "\(target.displayName) (\(target.bundleID)) is not installed on this iPhone. "
                 + "\(other.displayName) is — switch the game in Profile › Game and try again."
         }
 
-        return "No installed app with bundle id \(game.rawValue) answered InstallationProxy "
-            + "(\(detail)). Install \(game.displayName) on this iPhone, or pick the other game in "
+        return "No installed app with bundle id \(target.bundleID) answered InstallationProxy "
+            + "(\(detail)). Install \(target.displayName) on this iPhone, or pick the other game in "
             + "Profile › Game. Also check that the imported pairing file belongs to this device."
     }
 

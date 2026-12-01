@@ -21,7 +21,7 @@ final class PatchController: ObservableObject {
     /// match already in progress. The pairing service keeps this app alive in
     /// the background (background audio keep-alive), so a short repeating
     /// refresh puts the patch back within seconds of the game undoing it.
-    private func startAutoRefresh(game: FreeFireGame) {
+    private func startAutoRefresh(target: PatchTarget) {
         guard autoRefreshTimer == nil else { return }
         autoRefreshTimer = Timer.scheduledTimer(
             withTimeInterval: 3,
@@ -35,7 +35,7 @@ final class PatchController: ObservableObject {
                 // while the user is actually in this app.
                 guard UIApplication.shared.applicationState == .active else { return }
                 guard self.statuses.values.contains(where: { $0.isLoaded }) else { return }
-                self.refresh(game: game)
+                self.refresh(target: target)
             }
         }
     }
@@ -50,11 +50,11 @@ final class PatchController: ObservableObject {
             ?? (FreeFireCatalog.hasPackage(for: product) ? .notLoaded : .packageMissing)
     }
 
-    func refresh(game: FreeFireGame) {
+    func refresh(target: PatchTarget) {
         guard busyProductID == nil, !refreshInFlight else { return }
         retryTask?.cancel()
         retryTask = nil
-        startRefresh(game: game, attempt: 0)
+        startRefresh(target: target, attempt: 0)
     }
 
     /// The pairing route resolves asynchronously: the tunnel can time out on
@@ -62,7 +62,7 @@ final class PatchController: ObservableObject {
     /// worse_query container only appears after that. A single failed probe
     /// must not leave every switch disabled until the user taps refresh, so
     /// the whole-backend failure is retried a bounded number of times.
-    private func startRefresh(game: FreeFireGame, attempt: Int) {
+    private func startRefresh(target: PatchTarget, attempt: Int) {
         guard busyProductID == nil, !refreshInFlight else { return }
         refreshInFlight = true
 
@@ -73,16 +73,16 @@ final class PatchController: ObservableObject {
                 resolved[product.id] = .packageMissing
             }
 
-            var backendName = PatchRuntime.backendDescription(game: game)
+            var backendName = PatchRuntime.backendDescription(target: target)
             var backendFailed = false
 
             do {
-                let outcome = try PatchRuntime.withFileSystem(game: game, allowKernel: false) { fileSystem -> ([String: PatchProductStatus], String) in
+                let outcome = try PatchRuntime.withFileSystem(target: target, allowKernel: false) { fileSystem -> ([String: PatchProductStatus], String) in
                     var map: [String: PatchProductStatus] = [:]
                     for product in products where FreeFireCatalog.hasPackage(for: product) {
                         map[product.id] = PatchService.status(
                             product: product,
-                            bundleID: game.rawValue,
+                            bundleID: target.bundleID,
                             fileSystem: fileSystem
                         )
                     }
@@ -99,7 +99,7 @@ final class PatchController: ObservableObject {
                             _ = try PatchService.apply(
                                 package: package,
                                 product: product,
-                                bundleID: game.rawValue,
+                                bundleID: target.bundleID,
                                 fileSystem: fileSystem
                             )
                             log("patch: \(product.id) — re-applied after the game replaced its asset",
@@ -136,7 +136,7 @@ final class PatchController: ObservableObject {
                     let delay: UInt64 = attempt == 0 ? 4_000_000_000 : 15_000_000_000
                     try? await Task.sleep(nanoseconds: delay)
                     guard !Task.isCancelled, let self else { return }
-                    self.startRefresh(game: game, attempt: attempt + 1)
+                    self.startRefresh(target: target, attempt: attempt + 1)
                 }
             }
         }
@@ -145,7 +145,7 @@ final class PatchController: ObservableObject {
     func setEnabled(
         _ enabled: Bool,
         product: PatchProduct,
-        game: FreeFireGame,
+        target: PatchTarget,
         allowKernel: Bool
     ) {
         guard busyProductID == nil else { return }
@@ -156,7 +156,7 @@ final class PatchController: ObservableObject {
         busyAction = enabled ? "apply" : "restore"
         lastError = nil
 
-        let bundleID = game.rawValue
+        let bundleID = target.bundleID
         let slot = product.slot
         let productID = product.id
         let conflicting = FreeFireCatalog.products.filter { $0.slot == slot && $0.id != productID }
@@ -166,7 +166,7 @@ final class PatchController: ObservableObject {
         Task.detached(priority: .userInitiated) {
             do {
                 let backendName = try PatchRuntime.withFileSystem(
-                    game: game,
+                    target: target,
                     allowKernel: allowKernel
                 ) { fileSystem -> String in
                     if enabled {
@@ -235,7 +235,7 @@ final class PatchController: ObservableObject {
                         }
                     }
                     if enabled {
-                        self.startAutoRefresh(game: game)
+                        self.startAutoRefresh(target: target)
                     }
                     SoundPlayer.shared.playEffect(enabled ? "activar" : "desactivar")
                 }
@@ -256,7 +256,7 @@ final class PatchController: ObservableObject {
     /// Copies the avatar bundle the game is actually reading into this app's
     /// own Documents folder (visible in Files), so the exact build on the
     /// device can be inspected instead of guessed from the shipped base.
-    func exportAvatarAsset(game: FreeFireGame) {
+    func exportAvatarAsset(target: PatchTarget) {
         guard busyProductID == nil else { return }
 
         busyProductID = "export.avatar"
@@ -266,7 +266,7 @@ final class PatchController: ObservableObject {
         Task.detached(priority: .userInitiated) {
             do {
                 let written = try PatchRuntime.withFileSystem(
-                    game: game,
+                    target: target,
                     allowKernel: false
                 ) { fileSystem -> [String] in
                     guard let product = FreeFireCatalog.products.first(where: {
@@ -277,7 +277,7 @@ final class PatchController: ObservableObject {
                     let package = try PatchPackage.load(from: url)
                     let targets = try PatchService.resolvedRules(
                         package: package,
-                        bundleID: game.rawValue,
+                        bundleID: target.bundleID,
                         fileSystem: fileSystem
                     )
                     let directory = FileManager.default

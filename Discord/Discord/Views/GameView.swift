@@ -43,7 +43,9 @@ struct GameView: View {
                     errorBanner(error)
                 }
 
-                if products.isEmpty {
+                if category == .containers {
+                    containerList
+                } else if products.isEmpty {
                     EmptyStateCard(
                         icon: "shippingbox",
                         title: t("game.empty.title"),
@@ -113,6 +115,56 @@ struct GameView: View {
         }
     }
 
+    /// One row per app container. Selecting a row makes every patch operation
+    /// target that container instead of the chosen Free Fire game.
+    private var containerList: some View {
+        let containers = AppState.availableContainers()
+        return VStack(spacing: 10) {
+            ForEach(containers, id: \.bundleID) { target in
+                let selected = state.patchTarget.bundleID == target.bundleID
+                Button {
+                    switch target {
+                    case .game:
+                        state.selectedContainer = nil
+                    case .container(let bundleID, let name):
+                        state.selectedContainer = .container(bundleID: bundleID, displayName: name)
+                    }
+                    state.refreshPatches()
+                } label: {
+                    HStack(alignment: .top, spacing: 10) {
+                        Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                            .foregroundStyle(selected ? Theme.green : Theme.textSecondary)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(target.displayName)
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(.primary)
+                            Text(target.bundleID)
+                                .font(.system(size: 10, design: .monospaced))
+                                .foregroundStyle(Theme.textSecondary)
+                            if let root = UserDefaults.standard.string(
+                                forKey: ContainerStore.escapeCachePrefix + target.bundleID
+                            ) {
+                                Text(root)
+                                    .font(.system(size: 9))
+                                    .foregroundStyle(Theme.textSecondary.opacity(0.8))
+                                    .lineLimit(1)
+                            }
+                        }
+                        Spacer(minLength: 4)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(12)
+                    .background(Theme.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .strokeBorder(selected ? Theme.orange : Theme.border, lineWidth: selected ? 1.5 : 0.5)
+                    )
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
     private var header: some View {
         HStack(spacing: 12) {
             ZStack {
@@ -144,7 +196,7 @@ struct GameView: View {
             }
 
             CircleIconButton(systemName: "square.and.arrow.up", tint: Theme.textSecondary) {
-                patches.exportAvatarAsset(game: state.selectedGame)
+                patches.exportAvatarAsset(target: state.patchTarget)
             }
 
             CircleIconButton(systemName: "square.and.arrow.down", tint: Theme.textSecondary) {
