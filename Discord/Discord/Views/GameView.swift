@@ -162,6 +162,12 @@ struct GameView: View {
                 }
                 .buttonStyle(.plain)
             }
+            if let selected = state.selectedContainer, case .container = selected {
+                ContainerFilesView(
+                    target: state.patchTarget,
+                    allowKernel: state.kernelApplicable
+                )
+            }
         }
     }
 

@@ -66,6 +66,13 @@ status all resolve against that bundle ID through the same MCM / kernel /
 pairing backends. The selected container is persisted in `UserDefaults` and
 the Game header's refresh button re-reads status for it.
 
+With a container selected, the same category exposes file operations: inspect a
+container-relative path, replace it with a file from Files (write in place when
+it exists, create it when it does not, then verify the bytes), or remove it
+after a confirmation alert. Reads and writes go through the same
+`PatchFileSystem` backend as patches, so a container that cannot be vended
+fails with the usual MCM / pairing detail.
+
 ## Build
 
 Requirements: Xcode 16+ and [XcodeGen](https://github.com/yonaskolb/XcodeGen),
