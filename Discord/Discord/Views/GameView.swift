@@ -262,30 +262,32 @@ struct GameView: View {
     }
 
     private var categoryChips: some View {
-        HStack(spacing: 8) {
-            ForEach(PatchCategory.allCases) { item in
-                Button {
-                    withAnimation(.easeInOut(duration: 0.16)) {
-                        category = item
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(PatchCategory.allCases) { item in
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.16)) {
+                            category = item
+                        }
+                    } label: {
+                        Text(t(item.titleKey))
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(category == item ? .white : Theme.textSecondary)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 8)
+                            .background(
+                                Capsule()
+                                    .fill(category == item ? Theme.orange : Theme.card)
+                            )
+                            .overlay(
+                                Capsule()
+                                    .strokeBorder(Theme.border, lineWidth: 0.5)
+                            )
                     }
-                } label: {
-                    Text(t(item.titleKey))
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(category == item ? .white : Theme.textSecondary)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 8)
-                        .background(
-                            Capsule()
-                                .fill(category == item ? Theme.orange : Theme.card)
-                        )
-                        .overlay(
-                            Capsule()
-                                .strokeBorder(Theme.border, lineWidth: 0.5)
-                        )
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
+                Spacer()
             }
-            Spacer()
         }
     }
 
