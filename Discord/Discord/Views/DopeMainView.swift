@@ -355,13 +355,13 @@ private struct DopeFilesView: View {
     @Environment(\.t) private var t
 
     @State private var query = ""
-
-    private var allTargets: [PatchTarget] { AppState.availableContainers() }
+    @State private var targets: [PatchTarget] = []
+    @State private var isLoading = false
 
     private var filteredTargets: [PatchTarget] {
         let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return allTargets }
-        return allTargets.filter {
+        guard !text.isEmpty else { return targets }
+        return targets.filter {
             $0.displayName.localizedCaseInsensitiveContains(text)
                 || $0.bundleID.localizedCaseInsensitiveContains(text)
         }
@@ -380,12 +380,17 @@ private struct DopeFilesView: View {
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     Spacer(minLength: 8)
-                    Button { state.refreshPatches() } label: {
-                        Image(systemName: "arrow.clockwise")
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(.secondary)
+                    Button { reload() } label: {
+                        if isLoading {
+                            ProgressView().scaleEffect(0.7)
+                        } else {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(.secondary)
+                        }
                     }
                     .buttonStyle(.plain)
+                    .disabled(isLoading)
                 }
 
                 HStack(spacing: 8) {
@@ -404,7 +409,16 @@ private struct DopeFilesView: View {
                     Capsule().strokeBorder(Color.white.opacity(0.12), lineWidth: 0.6)
                 )
 
-                if filteredTargets.isEmpty {
+                if isLoading && targets.isEmpty {
+                    HStack(spacing: 8) {
+                        ProgressView().scaleEffect(0.75)
+                        Text(t("container.loading"))
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.vertical, 8)
+                } else if filteredTargets.isEmpty {
                     Text(t("container.noApps"))
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
@@ -433,7 +447,23 @@ private struct DopeFilesView: View {
             .padding(.horizontal, 14)
             .padding(.top, 10)
         }
-        .onAppear { state.refreshPatches() }
+        .onAppear { reload() }
+    }
+
+    /// `bad_query_list` walks inode numbers up to two million when the sandbox
+    /// blocks the directory read, so the scan must never run on the main
+    /// thread. Results are cached until the user taps refresh.
+    private func reload() {
+        guard !isLoading else { return }
+        isLoading = true
+        Task.detached(priority: .userInitiated) {
+            let found = AppState.availableContainers()
+            await MainActor.run {
+                targets = found
+                isLoading = false
+                state.refreshPatches()
+            }
+        }
     }
 
     private func containerRow(_ target: PatchTarget) -> some View {

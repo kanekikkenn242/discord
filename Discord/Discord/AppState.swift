@@ -113,7 +113,7 @@ final class AppState: ObservableObject {
     /// `/var/mobile/Containers/Data/Application` when the sandbox grant is
     /// available; the 3105 app is always listed so the category is never empty
     /// on a device whose metadata records are not readable.
-    static func availableContainers() -> [PatchTarget] {
+    nonisolated static func availableContainers() -> [PatchTarget] {
         var targets = FreeFireGame.allCases.map { PatchTarget.game($0) }
         var seen = Set(targets.map { $0.bundleID })
 
