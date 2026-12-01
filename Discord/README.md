@@ -24,6 +24,8 @@ Discord/
       OnboardingView.swift        5 steps incl. iOS 27 build list
       HomeView.swift              device status, pairing, library
       GameView.swift              categories, cache/avatar tabs, toggles, log
+      DopeMainView.swift          live shell: Functions / Matches / Files / Info
+      ContainerFilesView.swift    3105-style container file manager
       SettingsView.swift          pairing, exploit, verified versions, social
       ProfileView.swift           membership, game, notices, music
       SupportView.swift           support rows, live patch status
@@ -57,21 +59,22 @@ one restores the first before the new bytes land.
 
 ## App containers
 
-Game ▸ App containers lists the patch targets: both Free Fire variants and
-every container whose bundle metadata is readable under
-`/var/mobile/Containers/Data/Application`. The 3105 app (`com.yangjiii.3105`)
-is always listed, so the category is never empty when metadata is locked down.
-Selecting a row overrides the game picked in Profile; apply, restore and
-status all resolve against that bundle ID through the same MCM / kernel /
-pairing backends. The selected container is persisted in `UserDefaults` and
-the Game header's refresh button re-reads status for it.
+The **Files** tab (fourth tab in the dope shell, folder icon) is the app
+container browser. It lists both Free Fire variants and every container whose
+bundle metadata is readable under `/var/mobile/Containers/Data/Application`.
+The 3105 app (`com.yangjiii.3105`) is always listed, so the list is never empty
+when metadata is locked down. Selecting a row overrides the game picked in
+Profile; apply, restore and status all resolve against that bundle ID through
+the same MCM / kernel / pairing backends. The selected container is persisted
+in `UserDefaults`.
 
-With a container selected, the same category exposes file operations: inspect a
-container-relative path, replace it with a file from Files (write in place when
-it exists, create it when it does not, then verify the bytes), or remove it
-after a confirmation alert. Reads and writes go through the same
-`PatchFileSystem` backend as patches, so a container that cannot be vended
-fails with the usual MCM / pairing detail.
+Once a container is selected, the same screen shows the 3105-style file
+manager: directory browsing from the container root, `..`, search, sort,
+multi-select, import from Files, new file / new folder, rename, copy / cut /
+paste, inspect, replace and remove. Replace writes in place when the path
+exists and creates it when it does not, then verifies the bytes. Reads and
+writes go through the same `PatchFileSystem` backend as patches, so a
+container that cannot be vended fails with the usual MCM / pairing detail.
 
 ## Build
 
