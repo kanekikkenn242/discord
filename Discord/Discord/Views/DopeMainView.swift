@@ -26,6 +26,7 @@ struct DopeMainView: View {
                 switch tab {
                 case .functions: DopeFunctionsView(banner: $banner)
                 case .matches: DopeMatchesView()
+                case .files: DopeFilesView()
                 case .info: DopeInfoView(banner: $banner, showBannerPicker: $showBannerPicker)
                 }
             }
@@ -340,6 +341,163 @@ private struct DopeMatchesView: View {
             }
             .padding(.horizontal, 14)
             .padding(.top, 10)
+        }
+    }
+}
+
+// MARK: - Files page (app containers)
+
+/// Mirrors the 3105 Files tab: every readable app container, a search field,
+/// and the in-place file manager once a container is selected.
+private struct DopeFilesView: View {
+    @EnvironmentObject private var state: AppState
+    @EnvironmentObject private var patches: PatchController
+    @Environment(\.t) private var t
+
+    @State private var query = ""
+
+    private var allTargets: [PatchTarget] { AppState.availableContainers() }
+
+    private var filteredTargets: [PatchTarget] {
+        let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return allTargets }
+        return allTargets.filter {
+            $0.displayName.localizedCaseInsensitiveContains(text)
+                || $0.bundleID.localizedCaseInsensitiveContains(text)
+        }
+    }
+
+    var body: some View {
+        ScrollView(showsIndicators: false) {
+            VStack(spacing: 12) {
+                HStack(alignment: .top) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(t("game.category.containers"))
+                            .font(.system(size: 20, weight: .heavy, design: .rounded))
+                        Text(t("container.pickHint"))
+                            .font(.system(size: 10))
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: 8)
+                    Button { state.refreshPatches() } label: {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                    TextField(t("container.searchApps"), text: $query)
+                        .font(.system(size: 12))
+                        .autocorrectionDisabled()
+                        .textInputAutocapitalization(.never)
+                }
+                .padding(.horizontal, 12)
+                .frame(height: 38)
+                .background(Color.white.opacity(0.07), in: Capsule())
+                .overlay(
+                    Capsule().strokeBorder(Color.white.opacity(0.12), lineWidth: 0.6)
+                )
+
+                if filteredTargets.isEmpty {
+                    Text(t("container.noApps"))
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.vertical, 8)
+                } else {
+                    VStack(spacing: 9) {
+                        ForEach(filteredTargets, id: \.bundleID) { target in
+                            containerRow(target)
+                        }
+                    }
+                }
+
+                if let selected = state.selectedContainer, case .container = selected {
+                    ContainerFilesView(
+                        target: state.patchTarget,
+                        allowKernel: state.kernelApplicable
+                    )
+                }
+
+                Text("evergarden \(state.version)")
+                    .font(.system(size: 9))
+                    .foregroundStyle(.secondary)
+                    .padding(.bottom, 8)
+            }
+            .padding(.horizontal, 14)
+            .padding(.top, 10)
+        }
+        .onAppear { state.refreshPatches() }
+    }
+
+    private func containerRow(_ target: PatchTarget) -> some View {
+        let selected = state.patchTarget.bundleID == target.bundleID
+        return Button {
+            switch target {
+            case .game:
+                state.selectedContainer = nil
+            case .container(let bundleID, let name):
+                state.selectedContainer = .container(bundleID: bundleID, displayName: name)
+            }
+            state.refreshPatches()
+        } label: {
+            HStack(spacing: 12) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                        .fill(selected ? Color.orange.opacity(0.24) : Color.white.opacity(0.08))
+                    Image(systemName: icon(for: target))
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(selected ? Color.orange : Color.secondary)
+                }
+                .frame(width: 38, height: 38)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(target.displayName)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    Text(target.bundleID)
+                        .font(.system(size: 9, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    if let root = UserDefaults.standard.string(
+                        forKey: ContainerStore.escapeCachePrefix + target.bundleID
+                    ) {
+                        Text(root)
+                            .font(.system(size: 8))
+                            .foregroundStyle(.secondary.opacity(0.8))
+                            .lineLimit(1)
+                    }
+                }
+
+                Spacer(minLength: 4)
+
+                if selected {
+                    Text(t("container.selected"))
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(.orange)
+                }
+                Image(systemName: selected ? "checkmark.circle.fill" : "chevron.right")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(selected ? Color.green : Color.secondary)
+            }
+            .padding(11)
+            .dopeGlass(radius: 16)
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func icon(for target: PatchTarget) -> String {
+        switch target {
+        case .game(.freeFire): return "flame.fill"
+        case .game(.freeFireMax): return "crown.fill"
+        case .container: return "shippingbox.fill"
         }
     }
 }

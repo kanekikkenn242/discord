@@ -42,7 +42,7 @@ struct ContainerFilesView: View {
     let allowKernel: Bool
 
     @Environment(\.t) private var t
-    @State private var directory = "Documents"
+    @State private var directory = ""
     @State private var entries: [Entry] = []
     @State private var searchText = ""
     @State private var sortOrder: SortOrder = .nameAsc

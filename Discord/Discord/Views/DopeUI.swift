@@ -233,12 +233,13 @@ struct GlassSwitch: View {
 // MARK: - Bottom tab bar
 
 enum DopeTab: Int, CaseIterable {
-    case functions, matches, info
+    case functions, matches, files, info
 
     var systemImage: String {
         switch self {
         case .functions: return "square.grid.2x2.fill"
         case .matches: return "gamecontroller.fill"
+        case .files: return "folder.fill"
         case .info: return "person.crop.circle.fill"
         }
     }
@@ -247,6 +248,7 @@ enum DopeTab: Int, CaseIterable {
         switch self {
         case .functions: return "functions"
         case .matches: return "matches"
+        case .files: return "files"
         case .info: return "info"
         }
     }
