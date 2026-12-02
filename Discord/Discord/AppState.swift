@@ -109,10 +109,10 @@ final class AppState: ObservableObject {
         }
     }
 
-    /// Containers shown in Game › App containers and the Files page. Only real
-    /// app containers belong here; the selected Free Fire game is picked from
-    /// the app header, not from this list, so game rows would only be dead ends
-    /// in the file browser.
+    /// Containers shown in Game › App containers and the Files page. Every
+    /// entry is a real app container: sideloaded games (Free Fire / Free Fire
+    /// MAX), the reference 3105 app, and anything else the device reports
+    /// through LaunchServices / MCM / the filesystem.
     nonisolated static func availableContainers(forceRefresh: Bool = false) -> [PatchTarget] {
         var targets: [PatchTarget] = []
         var seen = Set<String>()
@@ -123,6 +123,13 @@ final class AppState: ObservableObject {
             targets.append(.container(bundleID: bundleID, displayName: displayName.isEmpty ? bundleID : displayName))
         }
 
+        for game in FreeFireGame.allCases {
+            // The patched games ARE real app containers (sideloaded through
+            // SideStore/AltStore), so they are listed as containers: tapping
+            // the row opens the game container browser instead of being a dead
+            // end.
+            add(game.rawValue, game.displayName)
+        }
         add("com.yangjiii.3105", "3105")
         for container in ContainerStore.installedContainers(forceRefresh: forceRefresh) {
             add(container.bundleID, container.displayName)
