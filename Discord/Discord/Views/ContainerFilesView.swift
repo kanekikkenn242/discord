@@ -442,7 +442,17 @@ struct ContainerFilesView: View {
                 let found = try PatchRuntime.withFileSystem(
                     target: target, allowKernel: allowKernel
                 ) { fileSystem in
-                    fileSystem.entries(in: path)
+                    let entries = fileSystem.entries(in: path)
+                    if entries.isEmpty, fileSystem.backendName.hasPrefix("pairing") {
+                        // The pairing backend has no directory-list call at all,
+                        // so it answers empty and the UI would show "No files
+                        // readable in this directory" for a container that is
+                        // perfectly fine. Fail loudly instead of pretending.
+                        throw PatchServiceError.noAccess(
+                            "the pairing backend cannot list files in this container"
+                        )
+                    }
+                    return entries
                 }
                 await MainActor.run {
                     self.entries = found.map {
