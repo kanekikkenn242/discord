@@ -41,6 +41,19 @@ enum ContainerStore {
             level: .warning
         )
 
+        // A non-activating class-2 lookup is not gated on the
+        // MobileHouseArrest identity. It returns the container path without a
+        // sandbox token, which is still enough: the callers grant access to
+        // that path through worse_query / bad_query before reading it.
+        if let raw = MCMContainerPathForIdentifier(2, bundleID, false, nil),
+           isApplicationContainerPath(raw) {
+            let path = PatchPath.canonicalContainerPath(raw)
+            noteContainerPath(path, bundleID: bundleID)
+            lastMCMFailure = nil
+            log("patch: MCM path lookup resolved \(bundleID)")
+            return path
+        }
+
         if let scanned = resolveByMetadataScan(bundleID: bundleID) {
             lastMCMFailure = nil
             log("patch: metadata scan resolved \(bundleID)")
@@ -446,7 +459,7 @@ enum ContainerStore {
            activateEscape(path, group: group) {
             return true
         }
-        return activateBadQuery(path)
+        return activateTraversalGrant(to: path)
     }
 
     /// Part-domain traversal (`bad_query`) for a directory tree. The 3105
@@ -454,13 +467,31 @@ enum ContainerStore {
     /// without that grant a re-signed build only sees the containers it
     /// already holds sandbox tokens for.
     static func activateTraversalGrant(to path: String) -> Bool {
-        activateBadQuery(path)
+        let clean = path.hasSuffix("/") ? String(path.dropLast()) : path
+        guard clean.hasPrefix("/") else { return false }
+        let key = PatchPath.canonicalContainerPath(clean)
+
+        badQueryLock.lock()
+        let alreadyGranted = traversalGrants.contains(key)
+        badQueryLock.unlock()
+        if alreadyGranted { return true }
+
+        guard activateBadQuery(clean) else { return false }
+
+        // Consumed extensions live for the life of the process, so a second
+        // request for the same tree only burns another handle.
+        badQueryLock.lock()
+        traversalGrants.insert(key)
+        badQueryLock.unlock()
+        return true
     }
 
     private static let badQueryLock = NSLock()
     /// Consumed extensions stay consumed for the life of the process, so the
     /// handles are kept instead of released.
     private static var badQueryHandles: [Int64] = []
+    /// Paths whose traversal grant already succeeded.
+    private static var traversalGrants: Set<String> = []
 
     private static func activateBadQuery(_ path: String) -> Bool {
         let clean = path.hasSuffix("/") ? String(path.dropLast()) : path
@@ -786,20 +817,33 @@ enum ContainerStore {
         }
         let markers = [
             "Library/Preferences/\(bundleID).plist",
+            "Library/Saved Application State/\(bundleID).savedState",
+            "Library/Caches/\(bundleID)",
             "Documents/Data/Raw/ios/gameassetbundles/cache_res.fileinfo"
         ]
-        return markers.contains {
+        if markers.contains(where: {
             FileManager.default.fileExists(
                 atPath: (path as NSString).appendingPathComponent($0)
             )
+        }) {
+            return true
         }
+        // Containers whose metadata was never readable were named from their
+        // own saved state / preferences. Validate the hint the same way so a
+        // path discovered by the Files tab can be reopened after a relaunch.
+        return inferContainerIdentity(
+            containerPath: path,
+            knownIdentifiers: [bundleID]
+        ) == bundleID
     }
 
     static func resolveByMetadataScan(bundleID: String) -> String? {
-        if KernelExploit.requiresSandboxEscape, !KernelExploit.hasSandboxAccess() {
-            log("patch: metadata scan skipped — sandbox access is not active", level: .warning)
-            return nil
-        }
+        // Raw metadata reads do not need kernel r/w: one traversal grant is
+        // enough, and when the grant is denied the scan simply finds nothing.
+        // Do not gate this on KernelExploit.hasSandboxAccess() — on iOS 26/27
+        // that flag is false until the kernel exploit runs, while the free
+        // App Group route is already usable.
+        _ = activateTraversalGrant(to: appDataRoot)
 
         let directories = enumerateDirectories(path: appDataRoot)
         guard !directories.isEmpty else {
@@ -807,16 +851,34 @@ enum ContainerStore {
             return nil
         }
 
+        var unreadable: [String] = []
         for directory in directories {
             guard UUID(uuidString: (directory as NSString).lastPathComponent) != nil else {
                 continue
             }
-            guard let metadata = readContainerMetadata(containerPath: directory),
+            guard let metadata = readContainerMetadata(containerPath: directory) else {
+                unreadable.append(directory)
+                continue
+            }
+            guard metadata.bundleID == bundleID else { continue }
+            let canonical = PatchPath.canonicalContainerPath(directory)
+            guard isApplicationContainerPath(canonical) else { continue }
+            noteContainerPath(canonical, bundleID: bundleID)
+            return canonical
+        }
+
+        // The root grant did not cover these records (or was refused). 3105
+        // requests a traversal grant for the individual container before
+        // giving up on its metadata.
+        for directory in unreadable {
+            guard activateTraversalGrant(to: directory),
+                  let metadata = readContainerMetadata(containerPath: directory),
                   metadata.bundleID == bundleID else {
                 continue
             }
             let canonical = PatchPath.canonicalContainerPath(directory)
             guard isApplicationContainerPath(canonical) else { continue }
+            noteContainerPath(canonical, bundleID: bundleID)
             return canonical
         }
         return nil
@@ -830,9 +892,16 @@ enum ContainerStore {
     }
 
     /// Installed-app catalogue from LaunchServices. This is the primary
-    /// source used by the 3105 Files tab: it names every app and usually
-    /// reports its data-container path, even when MCM class-2 enumeration is
-    /// denied to a re-signed build.
+    /// source used by the 3105 Files tab: it names every app on the device.
+    ///
+    /// Unlike the first port of this function it keeps entries whose data
+    /// container URL is hidden. iOS only reports another app's container URL
+    /// to a process it trusts; a re-signed build usually gets a bundle id and
+    /// a display name but an empty path. Dropping those entries here used to
+    /// leave the Files tab with nothing but the two games and the hard-coded
+    /// 3105 row even though the containers were on disk. The identifiers are
+    /// still valuable: they name the metadata/xattr/inferred containers found
+    /// by `installedContainers()` and confirm their identities.
     static func installedAppCatalog() -> [(
         bundleID: String, displayName: String, containerPath: String
     )] {
@@ -844,45 +913,107 @@ enum ContainerStore {
                   let info = value as? [String: Any] else { continue }
 
             var path = info["container"] as? String ?? ""
-            if path.isEmpty,
-               let resolved = MCMActivateContainerPath(2, bundleID, false, nil),
-               isApplicationContainerPath(resolved) {
-                path = resolved
+            if !path.hasPrefix("/"), UUID(uuidString: path) != nil {
+                // MobileInstallation reports `DataContainer` as the bare
+                // container UUID on some releases; rebuild the absolute path.
+                path = (appDataRoot as NSString).appendingPathComponent(path)
             }
-            guard !path.isEmpty, isApplicationContainerPath(path) else { continue }
+            if !isApplicationContainerPath(path) {
+                path = MCMActivateContainerPath(2, bundleID, false, nil) ?? ""
+            }
+            if !isApplicationContainerPath(path) {
+                // Path lookup without an activation lease lacks the
+                // MobileHouseArrest identity check, so it can still return
+                // the path of an installed app on the free signature.
+                path = MCMContainerPathForIdentifier(2, bundleID, false, nil) ?? ""
+            }
+            if !path.isEmpty, isApplicationContainerPath(path) {
+                noteContainerPath(path, bundleID: bundleID)
+                path = PatchPath.canonicalContainerPath(path)
+            } else {
+                path = ""
+            }
 
-            noteContainerPath(path, bundleID: bundleID)
             result.append((
                 bundleID: bundleID,
                 displayName: info["name"] as? String ?? "",
-                containerPath: PatchPath.canonicalContainerPath(path)
+                containerPath: path
             ))
         }
-        log("patch: LaunchServices catalog returned \(result.count) apps")
+        log(
+            "patch: LaunchServices catalog returned \(result.count) apps"
+                + " (\(result.filter { !$0.containerPath.isEmpty }.count) with a container path)"
+        )
         return result
     }
 
     /// Every app container the device will name. Mirrors the 3105 discovery
     /// order: LaunchServices first, then MCM class-2 identifiers, then a
     /// traversal-granted walk of the data root. The filesystem pass is what
-    /// recovers names on builds where both MCM queries are refused.
-    static func installedContainers() -> [ContainerMetadata] {
+    /// recovers apps on builds where both MCM queries are refused.
+    ///
+    /// The result is memoised briefly because SwiftUI re-evaluates the Game
+    /// tab's container list on every state change, and a discovery pass walks
+    /// every container. Callers that must see a newly installed app pass
+    /// `forceRefresh`.
+    static func installedContainers(forceRefresh: Bool = false) -> [ContainerMetadata] {
+        containerCatalogLock.lock()
+        if !forceRefresh,
+           let cached = cachedContainerCatalog,
+           let cachedAt = cachedContainerCatalogAt,
+           Date().timeIntervalSince(cachedAt) < containerCatalogTTL {
+            containerCatalogLock.unlock()
+            return cached
+        }
+        containerCatalogLock.unlock()
+
+        let discovered = discoverInstalledContainers()
+
+        containerCatalogLock.lock()
+        cachedContainerCatalog = discovered
+        cachedContainerCatalogAt = Date()
+        containerCatalogLock.unlock()
+        return discovered
+    }
+
+    private static let containerCatalogLock = NSLock()
+    private static var cachedContainerCatalog: [ContainerMetadata]?
+    private static var cachedContainerCatalogAt: Date?
+    private static let containerCatalogTTL: TimeInterval = 20
+
+    private static func discoverInstalledContainers() -> [ContainerMetadata] {
         var ordered: [ContainerMetadata] = []
         var seen: Set<String> = []
 
         func append(_ bundleID: String, _ displayName: String) {
             let identifier = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !identifier.isEmpty, seen.insert(identifier).inserted else { return }
-            ordered.append(ContainerMetadata(bundleID: identifier, displayName: displayName))
+            let name = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !identifier.isEmpty,
+                  !identifier.hasPrefix("systemgroup."),
+                  seen.insert(identifier).inserted else { return }
+            ordered.append(ContainerMetadata(
+                bundleID: identifier,
+                displayName: name.isEmpty ? identifier : name
+            ))
         }
 
-        for app in installedAppCatalog() {
-            append(app.bundleID, app.displayName)
+        // LaunchServices names are used for every later source, including
+        // containers whose own metadata record is unreadable.
+        let catalog = installedAppCatalog()
+        var launchServicesNames: [String: String] = [:]
+        var launchServicesIdentifiers: Set<String> = []
+        for app in catalog {
+            launchServicesIdentifiers.insert(app.bundleID)
+            launchServicesNames[app.bundleID] = app.displayName
+            if !app.containerPath.isEmpty {
+                append(app.bundleID, app.displayName)
+            }
         }
 
-        // Class 2 is the app-data container class. Resolving each identifier
-        // also activates its sandbox token, so a container that LaunchServices
-        // did not report is still browsable afterwards.
+        // Class 2 is the app-data container class. Enumeration can succeed
+        // even when `MCMActivateContainerPath` is refused (this build does not
+        // carry the MobileHouseArrest identity), so an identifier from this
+        // list is kept even without a path: the container provably exists.
         var enumerationError: NSString?
         let identifiers = MCMEnumerateIdentifiersForClass(2, 1_024, &enumerationError) as? [String] ?? []
         if identifiers.isEmpty {
@@ -892,30 +1023,117 @@ enum ContainerStore {
                 level: .info
             )
         }
-        for bundleID in identifiers where !seen.contains(bundleID) {
-            var lookupError: NSString?
-            guard let path = MCMActivateContainerPath(2, bundleID, false, &lookupError),
-                  isApplicationContainerPath(path) else { continue }
-            let name = readContainerMetadata(containerPath: path)?.displayName ?? ""
-            append(bundleID, name)
+        for bundleID in identifiers where isPlausibleBundleIdentifier(bundleID) {
+            var path = MCMActivateContainerPath(2, bundleID, false, nil) ?? ""
+            if path.isEmpty {
+                // The non-activating lookup is not gated on the
+                // MobileHouseArrest identity and frequently succeeds where
+                // the lease request is refused.
+                path = MCMContainerPathForIdentifier(2, bundleID, false, nil) ?? ""
+            }
+            if !path.isEmpty, isApplicationContainerPath(path) {
+                let name = readContainerMetadata(containerPath: path)?.displayName
+                    ?? launchServicesNames[bundleID]
+                    ?? ""
+                noteContainerPath(path, bundleID: bundleID)
+                append(bundleID, name)
+            } else {
+                append(bundleID, launchServicesNames[bundleID] ?? "")
+            }
+        }
+
+        // Identifiers from either catalogue confirm an inferred container
+        // identity. MCM names apps even when LaunchServices returned nothing.
+        var knownIdentifiers = launchServicesIdentifiers
+        for identifier in identifiers where isPlausibleBundleIdentifier(identifier) {
+            knownIdentifiers.insert(identifier)
         }
 
         // The root traversal grant is the 3105 fallback: it makes every
         // container's metadata plist readable, and the xattr names the
-        // container even when the plist itself is missing.
-        _ = activateTraversalGrant(to: appDataRoot)
-        for directory in enumerateDirectories(path: appDataRoot) {
-            guard isApplicationContainerPath(directory) else { continue }
-            if let metadata = readContainerMetadata(containerPath: directory) {
-                append(metadata.bundleID, metadata.displayName)
-            } else if let identifier = MCMContainerIdentifierForPath(directory),
-                      !identifier.isEmpty {
-                append(identifier, "")
-            }
+        // container even when the plist itself is missing. Saved-state,
+        // preference and snapshot files are the last identity source.
+        let granted = activateTraversalGrant(to: appDataRoot)
+        if !granted {
+            log(
+                "patch: no root traversal grant for \(appDataRoot);"
+                    + " trying each container individually",
+                level: .info
+            )
         }
 
-        log("patch: container catalog resolved \(ordered.count) apps")
-        return ordered
+        var filesystemResolved = 0
+        var unresolved = 0
+        for directory in enumerateDirectories(path: appDataRoot) {
+            guard isApplicationContainerPath(directory) else { continue }
+
+            if let metadata = readableContainerMetadata(containerPath: directory),
+               isPlausibleBundleIdentifier(metadata.bundleID) {
+                let name = metadata.displayName.isEmpty
+                    ? (launchServicesNames[metadata.bundleID] ?? "")
+                    : metadata.displayName
+                noteContainerPath(directory, bundleID: metadata.bundleID)
+                append(metadata.bundleID, name)
+                filesystemResolved += 1
+                continue
+            }
+
+            if let identifier = MCMContainerIdentifierForPath(directory),
+               isPlausibleBundleIdentifier(identifier),
+               !identifier.hasPrefix("systemgroup.") {
+                noteContainerPath(directory, bundleID: identifier)
+                append(identifier, launchServicesNames[identifier] ?? "")
+                filesystemResolved += 1
+                continue
+            }
+
+            if let inferred = inferContainerIdentity(
+                containerPath: directory,
+                knownIdentifiers: knownIdentifiers
+            ) {
+                noteContainerPath(directory, bundleID: inferred)
+                append(inferred, launchServicesNames[inferred] ?? "")
+                filesystemResolved += 1
+                continue
+            }
+
+            unresolved += 1
+            log(
+                "patch: could not name container \(directory)",
+                level: .trace
+            )
+        }
+
+        // LaunchServices still knows every installed app even when none of
+        // their container paths was reportable. Keep those rows too: on this
+        // signature the Files tab used to collapse to the two hard-coded games
+        // because discovery dropped every app it could not pre-resolve.
+        var catalogOnly = 0
+        for app in catalog where !seen.contains(app.bundleID) {
+            append(app.bundleID, app.displayName)
+            catalogOnly += 1
+        }
+        if catalogOnly > 0 {
+            log(
+                "patch: added \(catalogOnly) LaunchServices apps without a discovered container",
+                level: .info
+            )
+        }
+
+        log(
+            "patch: container catalog resolved \(ordered.count) apps"
+                + " (LaunchServices \(catalog.count), filesystem \(filesystemResolved),"
+                + " unresolved \(unresolved))"
+        )
+        return ordered.sorted { first, second in
+            let lhs = first.displayName.isEmpty ? first.bundleID : first.displayName
+            let rhs = second.displayName.isEmpty ? second.bundleID : second.displayName
+            let order = lhs.localizedCaseInsensitiveCompare(rhs)
+            if order == .orderedSame {
+                return first.bundleID < second.bundleID
+            }
+            return order == .orderedAscending
+        }
     }
 
     static func enumerateDirectories(path: String) -> [String] {
@@ -945,8 +1163,7 @@ enum ContainerStore {
         let metadataPath = (containerPath as NSString).appendingPathComponent(
             ".com.apple.mobile_container_manager.metadata.plist"
         )
-        guard let data = try? Data(contentsOf: URL(fileURLWithPath: metadataPath)),
-              !data.isEmpty else {
+        guard let data = containerMetadataData(at: metadataPath), !data.isEmpty else {
             return false
         }
         var needles = [Data(bundleID.utf8)]
@@ -956,11 +1173,29 @@ enum ContainerStore {
         return needles.contains { data.range(of: $0) != nil }
     }
 
+    /// Metadata records are read with `fopen` first: on a sandbox-escaped
+    /// process that succeeds even when `Data(contentsOf:)` cannot open the
+    /// protected plist. This is the same read order the 3105 browser uses.
+    private static func containerMetadataData(at path: String) -> Data? {
+        if let handle = fopen(path, "r") {
+            defer { _ = fclose(handle) }
+            var data = Data()
+            var buffer = [UInt8](repeating: 0, count: 65_536)
+            while data.count < 262_144 {
+                let count = fread(&buffer, 1, buffer.count, handle)
+                if count <= 0 { break }
+                data.append(contentsOf: buffer[0..<count])
+            }
+            if !data.isEmpty { return data }
+        }
+        return try? Data(contentsOf: URL(fileURLWithPath: path))
+    }
+
     static func readContainerMetadata(containerPath: String) -> ContainerMetadata? {
         let metadataPath = (containerPath as NSString).appendingPathComponent(
             ".com.apple.mobile_container_manager.metadata.plist"
         )
-        guard let data = try? Data(contentsOf: URL(fileURLWithPath: metadataPath)),
+        guard let data = containerMetadataData(at: metadataPath),
               let plist = try? PropertyListSerialization.propertyList(
                 from: data,
                 options: [],
@@ -969,16 +1204,173 @@ enum ContainerStore {
             return nil
         }
 
-        let bundleID = (plist["MCMMetadataIdentifier"] as? String) ?? ""
+        let info = plist["MCMMetadataInfo"] as? [String: Any]
+        let rawBundleID = firstNonEmptyString(
+            in: plist,
+            keys: ["MCMMetadataIdentifier", "CFBundleIdentifier"]
+        ) ?? firstNonEmptyString(
+            in: info,
+            keys: ["CFBundleIdentifier", "ApplicationIdentifier", "MCMMetadataIdentifier"]
+        ) ?? ""
+        let bundleID = rawBundleID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !bundleID.isEmpty else { return nil }
 
-        var displayName = ""
-        if let info = plist["MCMMetadataInfo"] as? [String: Any] {
-            displayName = (info["CFBundleDisplayName"] as? String)
-                ?? (info["CFBundleName"] as? String)
-                ?? ""
-        }
+        let rawDisplayName = firstNonEmptyString(
+            in: info,
+            keys: ["CFBundleDisplayName", "CFBundleName", "DisplayName"]
+        ) ?? firstNonEmptyString(
+            in: plist,
+            keys: ["MCMMetadataDisplayName", "MCMMetadataInfoDisplayName"]
+        ) ?? ""
+        let displayName = rawDisplayName.trimmingCharacters(in: .whitespacesAndNewlines)
         return ContainerMetadata(bundleID: bundleID, displayName: displayName)
+    }
+
+    /// Reads a container's metadata, retrying with a traversal grant for that
+    /// single container when the root grant did not cover it. 3105 does the
+    /// same before falling back to the files inside the container.
+    private static func readableContainerMetadata(containerPath: String) -> ContainerMetadata? {
+        if let metadata = readContainerMetadata(containerPath: containerPath) {
+            return metadata
+        }
+        guard activateTraversalGrant(to: containerPath) else { return nil }
+        return readContainerMetadata(containerPath: containerPath)
+    }
+
+    private static func firstNonEmptyString(
+        in dictionary: [String: Any]?,
+        keys: [String]
+    ) -> String? {
+        guard let dictionary else { return nil }
+        for key in keys {
+            if let value = dictionary[key] as? String,
+               !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return value
+            }
+        }
+        return nil
+    }
+
+    static func isPlausibleBundleIdentifier(_ value: String) -> Bool {
+        let identifier = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !identifier.isEmpty,
+              identifier.utf8.count <= 255,
+              identifier.contains("."),
+              !identifier.contains(".."),
+              identifier.first != ".",
+              identifier.last != ".",
+              UUID(uuidString: identifier) == nil,
+              !identifier.hasPrefix("group."),
+              !identifier.hasPrefix("systemgroup.") else {
+            return false
+        }
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: ".-_"))
+        return identifier.unicodeScalars.allSatisfy { allowed.contains($0) }
+    }
+
+    /// Last-resort identity for a container whose metadata record is denied.
+    /// A saved state is written by the owning app and is trusted directly; a
+    /// preference or snapshot name is only accepted when LaunchServices or MCM
+    /// also knows that bundle id. `nil` means the container stays unnamed and
+    /// is not shown, exactly like 3105's UUID-only rows.
+    private static func inferContainerIdentity(
+        containerPath: String,
+        knownIdentifiers: Set<String>
+    ) -> String? {
+        let library = (containerPath as NSString).appendingPathComponent("Library")
+        let savedStates = directoryNames(
+            at: (library as NSString).appendingPathComponent("Saved Application State")
+        )
+        let preferences = directoryNames(
+            at: (library as NSString).appendingPathComponent("Preferences")
+        )
+
+        let savedCandidates = bundleCandidates(
+            fromFileNames: savedStates,
+            suffix: ".savedState",
+            allowAppleIdentifier: true
+        )
+        if let strong = savedCandidates.first { return strong }
+
+        let preferenceCandidates = bundleCandidates(
+            fromFileNames: preferences,
+            suffix: ".plist",
+            allowAppleIdentifier: false
+        )
+        if let confirmed = preferenceCandidates.first(where: {
+            knownIdentifiers.contains($0)
+        }) {
+            return confirmed
+        }
+        // LaunchServices can fail completely on a re-signed build. With no
+        // identifiers to confirm against, one plausible preference file is
+        // still the app that owns this container.
+        if knownIdentifiers.isEmpty, preferenceCandidates.count == 1 {
+            return preferenceCandidates[0]
+        }
+
+        let artifactDirectories = [
+            "SplashBoard/Snapshots",
+            "Caches/Snapshots",
+            "Cookies",
+            "WebKit"
+        ]
+        let artifactNames = artifactDirectories.flatMap {
+            directoryNames(at: (library as NSString).appendingPathComponent($0))
+        }
+        return artifactBundleCandidates(from: artifactNames)
+            .first(where: { knownIdentifiers.contains($0) })
+    }
+
+    private static func directoryNames(at path: String) -> [String] {
+        (try? FileManager.default.contentsOfDirectory(atPath: path)) ?? []
+    }
+
+    private static func isAcceptableCandidate(
+        _ rawIdentifier: String,
+        allowAppleIdentifier: Bool
+    ) -> Bool {
+        let identifier = rawIdentifier.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard isPlausibleBundleIdentifier(identifier) else { return false }
+        return allowAppleIdentifier || !identifier.hasPrefix("com.apple.")
+    }
+
+    private static func bundleCandidates(
+        fromFileNames names: [String],
+        suffix: String,
+        allowAppleIdentifier: Bool
+    ) -> [String] {
+        var result: [String] = []
+        var seen: Set<String> = []
+        for name in names where name.hasSuffix(suffix) {
+            let identifier = String(name.dropLast(suffix.count))
+            guard isAcceptableCandidate(identifier, allowAppleIdentifier: allowAppleIdentifier),
+                  seen.insert(identifier).inserted else { continue }
+            result.append(identifier)
+        }
+        return result
+    }
+
+    private static func artifactBundleCandidates(from names: [String]) -> [String] {
+        var result: [String] = []
+        var seen: Set<String> = []
+        func append(_ rawIdentifier: String) {
+            let identifier = rawIdentifier.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard isAcceptableCandidate(identifier, allowAppleIdentifier: true),
+                  seen.insert(identifier).inserted else { return }
+            result.append(identifier)
+        }
+
+        for name in names {
+            if name.hasSuffix(".binarycookies") {
+                append(String(name.dropLast(".binarycookies".count)))
+            } else if let separator = name.range(of: " - ") {
+                append(String(name[..<separator.lowerBound]))
+            } else {
+                append(name)
+            }
+        }
+        return result
     }
 
     static func containerExists(bundleID: String) -> Bool {

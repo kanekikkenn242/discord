@@ -381,7 +381,7 @@ private struct DopeFilesView: View {
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     Spacer(minLength: 8)
-                    Button { reload() } label: {
+                    Button { reload(force: true) } label: {
                         if isLoading {
                             ProgressView().scaleEffect(0.7)
                         } else {
@@ -441,7 +441,12 @@ private struct DopeFilesView: View {
             .padding(.horizontal, 14)
             .padding(.top, 10)
         }
-        .onAppear { reload() }
+        .onAppear {
+            // The scan walks every container and may request a grant per
+            // unresolved directory, so it is cached briefly; the refresh
+            // button forces a new pass.
+            if targets.isEmpty { reload(force: true) }
+        }
         .sheet(item: $browseTarget) { target in
             NavigationStack {
                 ScrollView(showsIndicators: false) {
@@ -484,12 +489,12 @@ private struct DopeFilesView: View {
 
     /// `bad_query_list` walks inode numbers up to two million when the sandbox
     /// blocks the directory read, so the scan must never run on the main
-    /// thread. Results are cached until the user taps refresh.
-    private func reload() {
+    /// thread. Results are cached briefly; the refresh button forces a new pass.
+    private func reload(force: Bool = false) {
         guard !isLoading else { return }
         isLoading = true
         Task.detached(priority: .userInitiated) {
-            let found = AppState.availableContainers()
+            let found = AppState.availableContainers(forceRefresh: force)
             await MainActor.run {
                 targets = found
                 isLoading = false

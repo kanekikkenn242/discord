@@ -109,21 +109,22 @@ final class AppState: ObservableObject {
         }
     }
 
-    /// Containers shown in Game › App containers. Bundle metadata is read from
-    /// `/var/mobile/Containers/Data/Application` when the sandbox grant is
-    /// available; the 3105 app is always listed so the category is never empty
-    /// on a device whose metadata records are not readable.
-    nonisolated static func availableContainers() -> [PatchTarget] {
-        var targets = FreeFireGame.allCases.map { PatchTarget.game($0) }
-        var seen = Set(targets.map { $0.bundleID })
+    /// Containers shown in Game › App containers and the Files page. Only real
+    /// app containers belong here; the selected Free Fire game is picked from
+    /// the app header, not from this list, so game rows would only be dead ends
+    /// in the file browser.
+    nonisolated static func availableContainers(forceRefresh: Bool = false) -> [PatchTarget] {
+        var targets: [PatchTarget] = []
+        var seen = Set<String>()
 
         func add(_ bundleID: String, _ name: String) {
             guard !bundleID.isEmpty, seen.insert(bundleID).inserted else { return }
-            targets.append(.container(bundleID: bundleID, displayName: name))
+            let displayName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            targets.append(.container(bundleID: bundleID, displayName: displayName.isEmpty ? bundleID : displayName))
         }
 
         add("com.yangjiii.3105", "3105")
-        for container in ContainerStore.installedContainers() {
+        for container in ContainerStore.installedContainers(forceRefresh: forceRefresh) {
             add(container.bundleID, container.displayName)
         }
         return targets
